@@ -1,2 +1,45 @@
 # BLUFF-WM
 Bluff WM is a Scrolling Tiling Wayland window manager like Niri &amp; Umbriel
+
+## Design Choices
+Written in Zig using ZON (Zig Object Notation) as a configuration language
+
+BLUFF is directly inspired by Niri, with the inspiration to make it more modular and efficient
+
+## Modularity
+You can use the compiler flags to disable option features like:
+- XWayland
+- Animations
+- Blur
+- Transparency
+
+
+## Efficiency
+BLUFF in it's default state (No stripped features) will use an average of ~32MiB of RAM
+
+## Portal
+`xdg-desktop-portal-wlr` paired with `xdg-desktop-portal-gtk`
+
+The portal selection is modular and modifyable in ```~/.config/bluff/portal.zon```
+
+### Default applications:
+- File Manager: Thunar
+- Browser: Zen-Browser
+- Terminal: Alacritty
+- Editor: Emacs
+
+Configured in ```~/.config/bluff/apc.zon```
+
+## Configuration
+Configuration is handled in a very easy to use Zig-Object-Notation
+### Config locations
+- Main: ```~/.config/bluff/cfg.zon```
+- Default Apps: ```~/.config/bluff/apc.zon```
+- Desktop Portal(s): ```~/.config/bluff/portal.zon```
+
+
+## Project
+Started by UnknownSkittle, simply because Niri was a good concept, but it was missing something
+
+### License
+ GNU GENERAL PUBLIC LICENSE Version 2

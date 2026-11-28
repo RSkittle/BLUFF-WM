@@ -26,19 +26,29 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
         });
-    exe.linkLibC();
-    exe.addIncludePath(b.path("src/protocol"));
-    exe.linkSystemLibrary("wlroots");
-    exe.linkSystemLibrary("wayland-server");
-    exe.linkSystemLibrary("xkbcommon");
     const xwayland_macro = if (xwayland) "-DBLUFF_FEATURE_XWAYLAND=1" else "-DBLUFF_FEATURE_XWAYLAND=0";
     const animation_macro = if (animations) "-DBLUFF_FEATURE_ANIMATIONS=1" else "-DBLUFF_FEATURE_ANIMATIONS=0";
     const blur_macro = if (blur) "-DBLUFF_FEATURE_BLUR=1" else "-DBLUFF_FEATURE_BLUR=0";
     const transparency_macro = if (transparency) "-DBLUFF_FEATURE_TRANSPARENCY=1" else "-DBLUFF_FEATURE_TRANSPARENCY=0";
-    exe.addCSourceFile(.{
+    const c_source: std.Build.Module.CSourceFile = .{
         .file = b.path("src/compositor.c"),
         .flags = &.{ "-std=c11", "-D_GNU_SOURCE", "-DWLR_USE_UNSTABLE", "-I/usr/include/pixman-1", "-I/usr/include/libdrm", xwayland_macro, animation_macro, blur_macro, transparency_macro },
-    });
+    };
+    if (builtin.zig_version.minor >= 15) {
+        exe.root_module.link_libc = true;
+        exe.root_module.addIncludePath(b.path("src/protocol"));
+        exe.root_module.linkSystemLibrary("wlroots", .{});
+        exe.root_module.linkSystemLibrary("wayland-server", .{});
+        exe.root_module.linkSystemLibrary("xkbcommon", .{});
+        exe.root_module.addCSourceFile(c_source);
+    } else {
+        exe.linkLibC();
+        exe.addIncludePath(b.path("src/protocol"));
+        exe.linkSystemLibrary("wlroots");
+        exe.linkSystemLibrary("wayland-server");
+        exe.linkSystemLibrary("xkbcommon");
+        exe.addCSourceFile(c_source);
+    }
 
     const options = b.addOptions();
     options.addOption(bool, "xwayland", xwayland);

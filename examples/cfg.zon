@@ -1,5 +1,5 @@
 .{
-    .mod_key = "Alt",
+    .mod_key = "Super",
     .outer_gap = 8,
     .inner_gap = 8,
     .focus_follows_pointer = true,

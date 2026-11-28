@@ -14,7 +14,7 @@ pub const Gap = struct {
 };
 
 pub const Config = struct {
-    mod_key: []const u8 = "Alt",
+    mod_key: []const u8 = "Super",
     terminal: []const u8 = "alacritty",
     gap: Gap = .{},
     focus_follows_pointer: bool = true,
@@ -25,6 +25,7 @@ pub const DefaultApps = struct {
     browser: []const u8 = "zen-browser",
     terminal: []const u8 = "alacritty",
     editor: []const u8 = "emacs",
+    launcher: []const u8 = "rofi -show drun",
 };
 
 pub const PortalConfig = struct {
@@ -106,6 +107,7 @@ pub fn defaultApps(allocator: std.mem.Allocator, path: []const u8) DefaultApps {
     if (valueAfter(data, ".browser")) |value| apps.browser = allocator.dupe(u8, value) catch apps.browser;
     if (valueAfter(data, ".terminal")) |value| apps.terminal = allocator.dupe(u8, value) catch apps.terminal;
     if (valueAfter(data, ".editor")) |value| apps.editor = allocator.dupe(u8, value) catch apps.editor;
+    if (valueAfter(data, ".launcher")) |value| apps.launcher = allocator.dupe(u8, value) catch apps.launcher;
     return apps;
 }
 
@@ -121,8 +123,11 @@ pub fn portalConfig(allocator: std.mem.Allocator, path: []const u8) PortalConfig
 
 test "defaults match README" {
     const apps = DefaultApps{};
+    const config = Config{};
     try std.testing.expectEqualStrings("thunar", apps.file_manager);
     try std.testing.expectEqualStrings("zen-browser", apps.browser);
     try std.testing.expectEqualStrings("alacritty", apps.terminal);
     try std.testing.expectEqualStrings("emacs", apps.editor);
+    try std.testing.expectEqualStrings("rofi -show drun", apps.launcher);
+    try std.testing.expectEqualStrings("Super", config.mod_key);
 }

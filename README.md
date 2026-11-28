@@ -28,14 +28,14 @@ The portal selection is modular and modifyable in ```~/.config/bluff/portal.zon`
 - Terminal: Alacritty
 - Editor: Emacs
 
-Configured in ```~/.config/bluff/apc.zon```
+Configured in `${XDG_CONFIG_HOME:-~/.config}/bluff/apc.zon`.
 
 ## Configuration
 Configuration is handled in a very easy to use Zig-Object-Notation
 ### Config locations
-- Main: ```~/.config/bluff/cfg.zon```
-- Default Apps: ```~/.config/bluff/apc.zon```
-- Desktop Portal(s): ```~/.config/bluff/portal.zon```
+- Main: `${XDG_CONFIG_HOME:-~/.config}/bluff/cfg.zon`
+- Default Apps: `${XDG_CONFIG_HOME:-~/.config}/bluff/apc.zon`
+- Desktop Portal(s): `${XDG_CONFIG_HOME:-~/.config}/bluff/portal.zon`
 
 
 ## Project
@@ -56,6 +56,24 @@ Run:
 zig build run
 ```
 
+### Try it inside your existing desktop
+
+The wlroots backend can run nested inside Wayland or X11. From a terminal in your existing session:
+
+```sh
+WLR_BACKENDS=wayland zig-out/bin/bluff-wm
+```
+
+For an X11 desktop use:
+
+```sh
+WLR_BACKENDS=x11 zig-out/bin/bluff-wm
+```
+
+This opens BLUFF-WM as a window in the current compositor, so you can test it without replacing your desktop session or taking over a TTY. If starting a nested build with `zig build run`, build first with `zig build`, then run the installed binary as above.
+
+On a direct TTY session, use `Ctrl+Alt+F2` through `Ctrl+Alt+F6` to switch virtual terminals. This requires starting BLUFF-WM as a logind/libseat-managed session; a nested compositor intentionally cannot switch the host TTY.
+
 Check the executable and feature configuration without starting a Wayland backend:
 
 ```sh
@@ -73,15 +91,29 @@ zig build -Dblur=false
 zig build -Dtransparency=false
 ```
 
-XWayland support is currently tracked as a build feature. Runtime XWayland integration is not yet active.
-
 ## Configuration
 
-BLUFF-WM reads ZON files from `~/.config/bluff/`:
+On first start BLUFF-WM creates `cfg.zon`, `apc.zon`, and `portal.zon` in `${XDG_CONFIG_HOME:-~/.config}/bluff/`. Existing files are never overwritten.
 
 - `cfg.zon` - compositor settings
-- `apc.zon` - default applications
+- `apc.zon` - default applications and launcher
 - `portal.zon` - desktop portal preference
+
+The default keybindings are:
+
+- `Super+E`: Thunar
+- `Super+T` or `Super+Enter`: Alacritty
+- `Super+Space`: `rofi -show drun`
+- `Super+Shift+E`: Emacs
+- `Super+B`: Zen Browser
+- `Super+Left` / `Super+Right`: focus adjacent window
+- `Super+Tab`: focus the next tiled window
+- `Super+Shift+Left` / `Super+Shift+Right`: reorder the focused window
+- `Super+1` through `Super+9`: switch workspace
+- `Super+Q`: close the focused window
+- `Super+Shift+Q`: quit BLUFF-WM
+
+When running directly on a TTY, `Ctrl+Alt+F1` through `Ctrl+Alt+F12` requests a VT switch through wlroots' active session.
 
 Example files are included in `examples/`. Missing files fall back to the README defaults.
 
@@ -135,18 +167,6 @@ Or enter the development shell:
 nix develop
 zig build
 ```
-
-## Keybindings
-
-- `Alt+Enter` or `Alt+T`: launch Alacritty
-- `Alt+B`: launch Zen Browser
-- `Alt+F`: launch Thunar
-- `Alt+E`: launch Emacs
-- `Alt+Left` / `Alt+Right`: focus adjacent tiled window
-- `Alt+Shift+Left` / `Alt+Shift+Right`: reorder the focused window
-- `Alt+1` through `Alt+9`: switch workspace
-- `Alt+Q`: close the focused window
-- `Alt+Shift+Q`: terminate BLUFF-WM
 
 ## Runtime memory
 

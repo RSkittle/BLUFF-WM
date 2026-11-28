@@ -1,15 +1,20 @@
 #include <stdlib.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <errno.h>
+#include <signal.h>
 #include <time.h>
 #include <stdio.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <string.h>
+#include <strings.h>
 #include <unistd.h>
+#include <sys/stat.h>
 #include <xkbcommon/xkbcommon.h>
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
+#include <wlr/backend/session.h>
 #include <wlr/render/allocator.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/types/wlr_compositor.h>
@@ -29,6 +34,7 @@
 struct server {
 	struct wl_display *display;
 	struct wlr_backend *backend;
+	struct wlr_session *session;
 	struct wlr_renderer *renderer;
 	struct wlr_allocator *allocator;
 	struct wlr_compositor *compositor;
@@ -75,8 +81,106 @@ struct toplevel {
 
 static struct server *g_server;
 
+static int ensure_directory(const char *path) {
+	if (mkdir(path, 0700) == 0 || errno == EEXIST) return 0;
+	return -1;
+}
+
+static int write_default_file(const char *directory, const char *name,
+		const char *contents) {
+	char path[4096];
+	if (snprintf(path, sizeof(path), "%s/%s", directory, name) >= (int)sizeof(path))
+		return -1;
+	int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+	if (fd < 0) return errno == EEXIST ? 0 : -1;
+	size_t remaining = strlen(contents);
+	const char *cursor = contents;
+	while (remaining > 0) {
+		ssize_t written = write(fd, cursor, remaining);
+		if (written < 0 && errno == EINTR) continue;
+		if (written <= 0) {
+			close(fd);
+			unlink(path);
+			return -1;
+		}
+		cursor += written;
+		remaining -= (size_t)written;
+	}
+	if (close(fd) != 0) {
+		unlink(path);
+		return -1;
+	}
+	return 0;
+}
+
+int bluff_ensure_config(void) {
+	char config_home[4096];
+	char config_dir[4096];
+	const char *xdg = getenv("XDG_CONFIG_HOME");
+	const char *home = getenv("HOME");
+	if (xdg && xdg[0] == '/') {
+		if (snprintf(config_home, sizeof(config_home), "%s", xdg) >= (int)sizeof(config_home))
+			return -1;
+	} else if (home && home[0]) {
+		if (snprintf(config_home, sizeof(config_home), "%s/.config", home) >= (int)sizeof(config_home))
+			return -1;
+	} else {
+		fprintf(stderr, "BLUFF-WM: HOME or absolute XDG_CONFIG_HOME is required\n");
+		return -1;
+	}
+	if (ensure_directory(config_home) != 0) {
+		fprintf(stderr, "BLUFF-WM: cannot create config directory %s: %s\n", config_home, strerror(errno));
+		return -1;
+	}
+	if (snprintf(config_dir, sizeof(config_dir), "%s/bluff", config_home) >= (int)sizeof(config_dir))
+		return -1;
+	if (ensure_directory(config_dir) != 0) {
+		fprintf(stderr, "BLUFF-WM: cannot create config directory %s: %s\n", config_dir, strerror(errno));
+		return -1;
+	}
+
+	static const char cfg[] =
+		".{\n"
+		"    .mod_key = \"Super\",\n"
+		"    .outer_gap = 8,\n"
+		"    .inner_gap = 8,\n"
+		"    .focus_follows_pointer = true,\n"
+		"}\n";
+	static const char apps[] =
+		".{\n"
+		"    .file_manager = \"thunar\",\n"
+		"    .browser = \"zen-browser\",\n"
+		"    .terminal = \"alacritty\",\n"
+		"    .editor = \"emacs\",\n"
+		"    .launcher = \"rofi -show drun\",\n"
+		"}\n";
+	static const char portal[] =
+		".{\n"
+		"    .backend = \"wlr\",\n"
+		"    .gtk_fallback = true,\n"
+		"}\n";
+	if (write_default_file(config_dir, "cfg.zon", cfg) != 0 ||
+		write_default_file(config_dir, "apc.zon", apps) != 0 ||
+		write_default_file(config_dir, "portal.zon", portal) != 0) {
+		fprintf(stderr, "BLUFF-WM: failed to create default configuration files in %s: %s\n",
+			config_dir, strerror(errno));
+		return -1;
+	}
+	return 0;
+}
+
 static void reapply_layout(void);
 static void focus_toplevel(struct toplevel *t);
+
+static void spawn_command(const char *command) {
+	if (!command || !command[0]) return;
+	pid_t pid = fork();
+	if (pid == 0) {
+		execl("/bin/sh", "sh", "-c", command, (char *)NULL);
+		_exit(127);
+	}
+	if (pid < 0) fprintf(stderr, "BLUFF-WM: could not launch command: %s\n", strerror(errno));
+}
 
 static struct toplevel *focused_toplevel(void) {
 	if (!g_server || !g_server->seat) return NULL;
@@ -293,32 +397,56 @@ static void keyboard_key(struct wl_listener *listener, void *data) {
 	size_t n = 0;
 	struct toplevel *focused = focused_toplevel();
 	bool handled = false;
+	n = xkb_state_key_get_syms(keyboard->xkb_state, event->keycode + 8, &syms);
+	uint32_t mods = keyboard->modifiers.depressed;
+	const char *mod_name = getenv("BLUFF_MOD_KEY");
+	uint32_t mod_mask = WLR_MODIFIER_LOGO;
+	if (mod_name && strcasecmp(mod_name, "Alt") == 0) mod_mask = WLR_MODIFIER_ALT;
+	else if (mod_name && (strcasecmp(mod_name, "Ctrl") == 0 || strcasecmp(mod_name, "Control") == 0))
+		mod_mask = WLR_MODIFIER_CTRL;
+	bool mod_pressed = mods & mod_mask;
+	if (event->state == WL_KEYBOARD_KEY_STATE_RELEASED && n > 0) {
+		xkb_keysym_t sym = syms[0];
+		bool action_key = sym == XKB_KEY_t || sym == XKB_KEY_Return ||
+			sym == XKB_KEY_b || sym == XKB_KEY_e || sym == XKB_KEY_f ||
+			sym == XKB_KEY_space || sym == XKB_KEY_q || sym == XKB_KEY_Left ||
+			sym == XKB_KEY_Right || sym == XKB_KEY_Tab ||
+			(sym >= XKB_KEY_1 && sym <= XKB_KEY_9);
+		if (mod_pressed && action_key) handled = true;
+		if ((mods & WLR_MODIFIER_CTRL) && (mods & WLR_MODIFIER_ALT) &&
+			sym >= XKB_KEY_F1 && sym <= XKB_KEY_F12 && g_server->session)
+			handled = true;
+	}
 	if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
-		n = xkb_state_key_get_syms(keyboard->xkb_state, event->keycode + 8, &syms);
-		uint32_t mods = keyboard->modifiers.depressed;
-		bool alt = mods & (WLR_MODIFIER_ALT);
+		bool ctrl_alt = (mods & WLR_MODIFIER_CTRL) && (mods & WLR_MODIFIER_ALT);
 		bool shift = mods & (WLR_MODIFIER_SHIFT);
-		if (alt && n > 0) {
+		if (ctrl_alt && n > 0 && syms[0] >= XKB_KEY_F1 && syms[0] <= XKB_KEY_F12) {
+			unsigned vt = (unsigned)(syms[0] - XKB_KEY_F1) + 1;
+			if (g_server->session && wlr_session_change_vt(g_server->session, vt))
+				handled = true;
+		}
+		if (!handled && mod_pressed && n > 0) {
 			xkb_keysym_t sym = syms[0];
 			if (sym == XKB_KEY_t || sym == XKB_KEY_Return) {
-				pid_t pid = fork();
-				if (pid == 0) { execlp("alacritty", "alacritty", NULL); _exit(127); }
+				const char *command = getenv("BLUFF_TERMINAL");
+				if (command) spawn_command(command);
 				handled = true;
 			} else if (sym == XKB_KEY_b) {
-				pid_t pid = fork();
-				if (pid == 0) { execlp("zen-browser", "zen-browser", NULL); _exit(127); }
+				const char *command = getenv("BLUFF_BROWSER");
+				if (command) spawn_command(command);
 				handled = true;
-			} else if (sym == XKB_KEY_f) {
-				pid_t pid = fork();
-				if (pid == 0) { execlp("thunar", "thunar", NULL); _exit(127); }
+			} else if (sym == XKB_KEY_e || sym == XKB_KEY_f) {
+				const char *command = sym == XKB_KEY_e && shift ?
+					getenv("BLUFF_EDITOR") : getenv("BLUFF_FILE_MANAGER");
+				if (command) spawn_command(command);
 				handled = true;
-			} else if (sym == XKB_KEY_e) {
-				pid_t pid = fork();
-				if (pid == 0) { execlp("emacs", "emacs", NULL); _exit(127); }
+			} else if (sym == XKB_KEY_space) {
+				const char *command = getenv("BLUFF_LAUNCHER");
+				if (command) spawn_command(command);
 				handled = true;
-			} else if (sym == XKB_KEY_q && focused) {
+			} else if (sym == XKB_KEY_q) {
 				if (shift) wl_display_terminate(g_server->display);
-				else wlr_xdg_toplevel_send_close(focused->xdg);
+				else if (focused) wlr_xdg_toplevel_send_close(focused->xdg);
 				handled = true;
 			} else if (sym == XKB_KEY_Left) {
 				if (focused) {
@@ -348,6 +476,18 @@ static void keyboard_key(struct wl_listener *listener, void *data) {
 					}
 				}
 				handled = true;
+			} else if (sym == XKB_KEY_Tab) {
+				struct toplevel *candidate;
+				if (focused && focused->link.next != &g_server->toplevels) {
+					candidate = wl_container_of(focused->link.next, candidate, link);
+					if (candidate->mapped && candidate->workspace == g_server->active_workspace)
+						focus_toplevel(candidate);
+				} else if (g_server->toplevels.next != &g_server->toplevels) {
+					candidate = wl_container_of(g_server->toplevels.next, candidate, link);
+					if (candidate->mapped && candidate->workspace == g_server->active_workspace)
+						focus_toplevel(candidate);
+				}
+				handled = true;
 			} else if (sym >= XKB_KEY_1 && sym <= XKB_KEY_9) {
 				g_server->active_workspace = (int)(sym - XKB_KEY_1);
 				reapply_layout();
@@ -374,7 +514,7 @@ static void cursor_motion(struct wl_listener *listener, void *data) {
 	wlr_cursor_move(g_server->cursor, &event->pointer->base, event->delta_x, event->delta_y);
 	update_pointer_focus(event->time_msec);
 	wlr_seat_pointer_notify_motion(g_server->seat, event->time_msec,
-		g_server->cursor->x, g_server->cursor->y);
+		g_server->seat->pointer_state.sx, g_server->seat->pointer_state.sy);
 }
 
 static void cursor_motion_absolute(struct wl_listener *listener, void *data) {
@@ -383,7 +523,7 @@ static void cursor_motion_absolute(struct wl_listener *listener, void *data) {
 		event->x, event->y);
 	update_pointer_focus(event->time_msec);
 	wlr_seat_pointer_notify_motion(g_server->seat, event->time_msec,
-		g_server->cursor->x, g_server->cursor->y);
+		g_server->seat->pointer_state.sx, g_server->seat->pointer_state.sy);
 }
 
 static void cursor_button(struct wl_listener *listener, void *data) {
@@ -513,6 +653,7 @@ static void xwayland_new_surface(struct wl_listener *listener, void *data) {
 #endif
 
 int bluff_compositor_run(void) {
+	signal(SIGCHLD, SIG_IGN);
 	g_server = calloc(1, sizeof(*g_server));
 	if (!g_server) return 1;
 	g_server->display = wl_display_create();
@@ -528,6 +669,7 @@ int bluff_compositor_run(void) {
 		g_server->display,
 #endif
 		&session);
+	g_server->session = session;
 	if (!g_server->backend) {
 		wl_display_destroy(g_server->display);
 		free(g_server);

@@ -3,4 +3,5 @@
     .browser = "zen-browser",
     .terminal = "alacritty",
     .editor = "emacs",
+    .launcher = "rofi -show drun",
 }

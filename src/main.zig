@@ -15,6 +15,11 @@ fn setEnvValue(name: [*:0]const u8, value: []const u8) !void {
     if (setenv(name, value_z[0..value.len :0], 1) != 0) return error.EnvironmentSetupFailed;
 }
 
+fn setEnvInt(name: [*:0]const u8, value: i32) !void {
+    var buffer: [32]u8 = undefined;
+    try setEnvValue(name, try std.fmt.bufPrint(&buffer, "{d}", .{value}));
+}
+
 pub fn main() !void {
     const allocator = std.heap.page_allocator;
 
@@ -49,15 +54,47 @@ pub fn main() !void {
 
     const app_env = .{
         .{ "BLUFF_MOD_KEY", cfg.mod_key },
+        .{ "BLUFF_FOCUS_FOLLOWS_POINTER", if (cfg.focus_follows_pointer) "1" else "0" },
         .{ "BLUFF_TERMINAL", apps.terminal },
         .{ "BLUFF_FILE_MANAGER", apps.file_manager },
         .{ "BLUFF_BROWSER", apps.browser },
         .{ "BLUFF_EDITOR", apps.editor },
         .{ "BLUFF_LAUNCHER", apps.launcher },
+        .{ "BLUFF_BIND_OVERVIEW", cfg.binds.overview },
+        .{ "BLUFF_BIND_CHEATSHEET", cfg.binds.cheatsheet },
+        .{ "BLUFF_BIND_TERMINAL", cfg.binds.terminal },
+        .{ "BLUFF_BIND_TERMINAL_RETURN", cfg.binds.terminal_return },
+        .{ "BLUFF_BIND_FILE_MANAGER", cfg.binds.file_manager },
+        .{ "BLUFF_BIND_FILE_MANAGER_ALT", cfg.binds.file_manager_alt },
+        .{ "BLUFF_BIND_BROWSER", cfg.binds.browser },
+        .{ "BLUFF_BIND_LAUNCHER", cfg.binds.launcher },
+        .{ "BLUFF_BIND_EDITOR", cfg.binds.editor },
+        .{ "BLUFF_BIND_CLOSE_WINDOW", cfg.binds.close_window },
+        .{ "BLUFF_BIND_QUIT", cfg.binds.quit },
+        .{ "BLUFF_BIND_FOCUS_LEFT", cfg.binds.focus_left },
+        .{ "BLUFF_BIND_FOCUS_RIGHT", cfg.binds.focus_right },
+        .{ "BLUFF_BIND_MOVE_LEFT", cfg.binds.move_left },
+        .{ "BLUFF_BIND_MOVE_RIGHT", cfg.binds.move_right },
+        .{ "BLUFF_BIND_FOCUS_NEXT", cfg.binds.focus_next },
+        .{ "BLUFF_BIND_RESIZE_WIDTH_INCREASE", cfg.binds.resize_width_increase },
+        .{ "BLUFF_BIND_RESIZE_WIDTH_DECREASE", cfg.binds.resize_width_decrease },
+        .{ "BLUFF_BIND_RESIZE_HEIGHT_INCREASE", cfg.binds.resize_height_increase },
+        .{ "BLUFF_BIND_RESIZE_HEIGHT_DECREASE", cfg.binds.resize_height_decrease },
+        .{ "BLUFF_BIND_WORKSPACE_1", cfg.binds.workspace_1 },
+        .{ "BLUFF_BIND_WORKSPACE_2", cfg.binds.workspace_2 },
+        .{ "BLUFF_BIND_WORKSPACE_3", cfg.binds.workspace_3 },
+        .{ "BLUFF_BIND_WORKSPACE_4", cfg.binds.workspace_4 },
+        .{ "BLUFF_BIND_WORKSPACE_5", cfg.binds.workspace_5 },
+        .{ "BLUFF_BIND_WORKSPACE_6", cfg.binds.workspace_6 },
+        .{ "BLUFF_BIND_WORKSPACE_7", cfg.binds.workspace_7 },
+        .{ "BLUFF_BIND_WORKSPACE_8", cfg.binds.workspace_8 },
+        .{ "BLUFF_BIND_WORKSPACE_9", cfg.binds.workspace_9 },
     };
     inline for (app_env) |entry| {
         try setEnvValue(entry[0], entry[1]);
     }
+    try setEnvInt("BLUFF_OUTER_GAP", cfg.gap.outer);
+    try setEnvInt("BLUFF_INNER_GAP", cfg.gap.inner);
 
     if (features.check) {
         std.debug.print("BLUFF-WM configuration and compositor modules are ready.\n", .{});

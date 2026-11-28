@@ -13,11 +13,43 @@ pub const Gap = struct {
     inner: i32 = 8,
 };
 
+pub const Bindings = struct {
+    overview: []const u8 = "Super+O",
+    cheatsheet: []const u8 = "Super+F1",
+    terminal: []const u8 = "Super+T",
+    terminal_return: []const u8 = "Super+Return",
+    file_manager: []const u8 = "Super+E",
+    file_manager_alt: []const u8 = "Super+F",
+    browser: []const u8 = "Super+B",
+    launcher: []const u8 = "Super+Space",
+    editor: []const u8 = "Super+Shift+E",
+    close_window: []const u8 = "Super+Q",
+    quit: []const u8 = "Super+Shift+Q",
+    focus_left: []const u8 = "Super+Left",
+    focus_right: []const u8 = "Super+Right",
+    move_left: []const u8 = "Super+Shift+Left",
+    move_right: []const u8 = "Super+Shift+Right",
+    focus_next: []const u8 = "Super+Tab",
+    resize_width_increase: []const u8 = "Super+Equals",
+    resize_width_decrease: []const u8 = "Super+Minus",
+    resize_height_increase: []const u8 = "Super+Shift+Equals",
+    resize_height_decrease: []const u8 = "Super+Shift+Minus",
+    workspace_1: []const u8 = "Super+1",
+    workspace_2: []const u8 = "Super+2",
+    workspace_3: []const u8 = "Super+3",
+    workspace_4: []const u8 = "Super+4",
+    workspace_5: []const u8 = "Super+5",
+    workspace_6: []const u8 = "Super+6",
+    workspace_7: []const u8 = "Super+7",
+    workspace_8: []const u8 = "Super+8",
+    workspace_9: []const u8 = "Super+9",
+};
+
 pub const Config = struct {
     mod_key: []const u8 = "Super",
-    terminal: []const u8 = "alacritty",
     gap: Gap = .{},
     focus_follows_pointer: bool = true,
+    binds: Bindings = .{},
 };
 
 pub const DefaultApps = struct {
@@ -38,7 +70,9 @@ fn valueAfter(source: []const u8, key: []const u8) ?[]const u8 {
     while (lines.next()) |line| {
         const trimmed = std.mem.trim(u8, line, " \t\r");
         if (!std.mem.startsWith(u8, trimmed, key)) continue;
-        var suffix = trimLeading(trimmed[key.len..], " \t:");
+        if (trimmed.len > key.len and
+            std.mem.indexOfScalar(u8, " \t:=", trimmed[key.len]) == null) continue;
+        var suffix = trimLeading(trimmed[key.len..], " \t:=");
         if (suffix.len > 0 and suffix[0] == '=') suffix = trimLeading(suffix[1..], " \t");
         if (suffix.len == 0) continue;
         if (suffix[0] == '"' or suffix[0] == '\'') {
@@ -48,7 +82,7 @@ fn valueAfter(source: []const u8, key: []const u8) ?[]const u8 {
             if (end > 1) return suffix[1..end];
         }
         if (suffix.len >= 1 and suffix[0] == '.') continue;
-        return suffix;
+        return std.mem.trim(u8, suffix, " \t,\r");
     }
     return null;
 }
@@ -90,12 +124,28 @@ fn readFileAlloc(allocator: std.mem.Allocator, path: []const u8, limit: usize) ?
 }
 
 pub fn loadConfig(allocator: std.mem.Allocator, path: []const u8) !Config {
-    var config = Config{};
-    const data = readFileAlloc(std.heap.page_allocator, path, 64 * 1024) orelse return config;
+    const data = readFileAlloc(std.heap.page_allocator, path, 64 * 1024) orelse return Config{};
     defer std.heap.page_allocator.free(data);
-    if (valueAfter(data, ".mod_key")) |value| config.mod_key = try allocator.dupe(u8, value);
-    if (valueAfter(data, ".outer_gap")) |value| config.gap.outer = std.fmt.parseInt(i32, value, 10) catch config.gap.outer;
-    if (valueAfter(data, ".inner_gap")) |value| config.gap.inner = std.fmt.parseInt(i32, value, 10) catch config.gap.inner;
+    return parseConfig(allocator, data);
+}
+
+fn assignString(allocator: std.mem.Allocator, source: []const u8, key: []const u8, target: *[]const u8) !void {
+    if (valueAfter(source, key)) |value| target.* = try allocator.dupe(u8, value);
+}
+
+pub fn parseConfig(allocator: std.mem.Allocator, source: []const u8) !Config {
+    var config = Config{};
+    try assignString(allocator, source, ".mod_key", &config.mod_key);
+    if (valueAfter(source, ".outer_gap")) |value|
+        config.gap.outer = std.fmt.parseInt(i32, value, 10) catch config.gap.outer;
+    if (valueAfter(source, ".inner_gap")) |value|
+        config.gap.inner = std.fmt.parseInt(i32, value, 10) catch config.gap.inner;
+    if (valueAfter(source, ".focus_follows_pointer")) |value|
+        config.focus_follows_pointer = std.mem.eql(u8, value, "true");
+
+    inline for (.{ "overview", "cheatsheet", "terminal", "terminal_return", "file_manager", "file_manager_alt", "browser", "launcher", "editor", "close_window", "quit", "focus_left", "focus_right", "move_left", "move_right", "focus_next", "resize_width_increase", "resize_width_decrease", "resize_height_increase", "resize_height_decrease", "workspace_1", "workspace_2", "workspace_3", "workspace_4", "workspace_5", "workspace_6", "workspace_7", "workspace_8", "workspace_9" }) |field| {
+        try assignString(allocator, source, "." ++ field, &@field(config.binds, field));
+    }
     return config;
 }
 
@@ -130,4 +180,34 @@ test "defaults match README" {
     try std.testing.expectEqualStrings("emacs", apps.editor);
     try std.testing.expectEqualStrings("rofi -show drun", apps.launcher);
     try std.testing.expectEqualStrings("Super", config.mod_key);
+    try std.testing.expectEqualStrings("Super+O", config.binds.overview);
+    try std.testing.expectEqualStrings("Super+T", config.binds.terminal);
+    try std.testing.expectEqualStrings("Super+E", config.binds.file_manager);
+    try std.testing.expectEqualStrings("Super+Q", config.binds.close_window);
+    try std.testing.expectEqualStrings("Super+Equals", config.binds.resize_width_increase);
+    try std.testing.expectEqualStrings("Super+Shift+Minus", config.binds.resize_height_decrease);
+    try std.testing.expectEqualStrings("Super+9", config.binds.workspace_9);
+}
+
+test "config parser reads scalar and binding values" {
+    var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
+    defer arena.deinit();
+    const config = try parseConfig(arena.allocator(),
+        \\.{
+        \\    .mod_key = "Alt",
+        \\    .outer_gap = 12,
+        \\    .inner_gap = 5,
+        \\    .focus_follows_pointer = false,
+        \\    .binds = .{
+        \\        .overview = "Alt+O",
+        \\        .resize_height_increase = "Alt+Shift+Equals",
+        \\    },
+        \\}
+    );
+    try std.testing.expectEqualStrings("Alt", config.mod_key);
+    try std.testing.expectEqual(@as(i32, 12), config.gap.outer);
+    try std.testing.expectEqual(@as(i32, 5), config.gap.inner);
+    try std.testing.expect(!config.focus_follows_pointer);
+    try std.testing.expectEqualStrings("Alt+O", config.binds.overview);
+    try std.testing.expectEqualStrings("Alt+Shift+Equals", config.binds.resize_height_increase);
 }

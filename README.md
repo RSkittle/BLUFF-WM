@@ -101,14 +101,19 @@ On first start BLUFF-WM creates `cfg.zon`, `apc.zon`, and `portal.zon` in `${XDG
 
 The default keybindings are:
 
+- `Super+O`: open the window overview; use the arrow keys or Tab to select, Enter to focus, and Escape or `Super+O` to exit
+- `Super+F1`: show the in-WM keybind cheatsheet; Escape closes it
 - `Super+E`: Thunar
+- `Super+F`: Thunar (alternate)
 - `Super+T` or `Super+Enter`: Alacritty
+- `Super+B`: Zen Browser
 - `Super+Space`: `rofi -show drun`
 - `Super+Shift+E`: Emacs
-- `Super+B`: Zen Browser
 - `Super+Left` / `Super+Right`: focus adjacent window
 - `Super+Tab`: focus the next tiled window
 - `Super+Shift+Left` / `Super+Shift+Right`: reorder the focused window
+- `Super+Equals` / `Super+Minus`: widen or narrow the focused window
+- `Super+Shift+Equals` / `Super+Shift+Minus`: make the focused window taller or shorter
 - `Super+1` through `Super+9`: switch workspace
 - `Super+Q`: close the focused window
 - `Super+Shift+Q`: quit BLUFF-WM
@@ -116,6 +121,8 @@ The default keybindings are:
 When running directly on a TTY, `Ctrl+Alt+F1` through `Ctrl+Alt+F12` requests a VT switch through wlroots' active session.
 
 Example files are included in `examples/`. Missing files fall back to the README defaults.
+
+The keybindings are configured in `cfg.zon` under `.binds`; the shipped example lists every default binding. `Super` in a binding follows `.mod_key` (which can also be set to `Alt` or `Ctrl`). Set `.focus_follows_pointer` and the outer/inner gaps in the same file to adjust pointer focus and spacing.
 
 ## Tests
 

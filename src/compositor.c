@@ -347,9 +347,14 @@ static bool ui_buffer_begin_data_ptr_access(struct wlr_buffer *base, uint32_t fl
 	return true;
 }
 
+static void ui_buffer_end_data_ptr_access(struct wlr_buffer *base) {
+	(void)base;
+}
+
 static const struct wlr_buffer_impl ui_buffer_impl = {
 	.destroy = ui_buffer_destroy,
 	.begin_data_ptr_access = ui_buffer_begin_data_ptr_access,
+	.end_data_ptr_access = ui_buffer_end_data_ptr_access,
 };
 
 static struct ui_pixel_buffer *ui_buffer_create(int width, int height) {

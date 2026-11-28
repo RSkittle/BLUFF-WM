@@ -33,6 +33,16 @@ fn isNestedBackend() bool {
     );
 }
 
+fn selectNestedBackend() !void {
+    if (config.defaultNestedBackend(
+        getEnv("WLR_BACKENDS"),
+        getEnv("WAYLAND_DISPLAY"),
+        getEnv("DISPLAY"),
+    )) |backend| {
+        try setEnvValue("WLR_BACKENDS", backend);
+    }
+}
+
 pub fn main() !void {
     const allocator = std.heap.page_allocator;
 
@@ -64,6 +74,7 @@ pub fn main() !void {
     const apps = config.defaultApps(allocator, apps_path);
     const portal = config.portalConfig(allocator, portal_path);
     _ = portal;
+    try selectNestedBackend();
     const nested_backend = isNestedBackend();
     const use_test_modifier =
         config.useAlternateModifier(getEnv("BLUFF_TEST_MODE"), nested_backend);

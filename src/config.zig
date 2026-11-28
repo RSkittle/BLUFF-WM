@@ -79,6 +79,23 @@ pub fn isNestedBackend(backends: ?[]const u8, has_wayland_display: bool, has_x_d
     return has_wayland_display or has_x_display;
 }
 
+pub fn defaultNestedBackend(
+    backends: ?[]const u8,
+    wayland_display: ?[]const u8,
+    x_display: ?[]const u8,
+) ?[]const u8 {
+    if (backends) |value| {
+        if (value.len > 0) return null;
+    }
+    if (wayland_display) |value| {
+        if (value.len > 0) return "wayland";
+    }
+    if (x_display) |value| {
+        if (value.len > 0) return "x11";
+    }
+    return null;
+}
+
 pub fn useAlternateModifier(test_mode: ?[]const u8, nested_backend: bool) bool {
     const value = test_mode orelse return nested_backend;
     return std.mem.eql(u8, value, "1") or
@@ -317,4 +334,17 @@ test "nested test mode selects alternate modifier backends" {
     try std.testing.expect(useAlternateModifier(null, true));
     try std.testing.expect(useAlternateModifier("yes", false));
     try std.testing.expect(!useAlternateModifier("0", true));
+}
+
+test "nested display selects a default backend unless explicitly configured" {
+    try std.testing.expectEqualStrings(
+        "wayland",
+        defaultNestedBackend(null, "wayland-0", ":0").?,
+    );
+    try std.testing.expectEqualStrings(
+        "x11",
+        defaultNestedBackend(null, null, ":0").?,
+    );
+    try std.testing.expect(defaultNestedBackend("headless", "wayland-0", null) == null);
+    try std.testing.expect(defaultNestedBackend(null, null, null) == null);
 }

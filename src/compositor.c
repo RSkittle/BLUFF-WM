@@ -846,11 +846,18 @@ static void handle_new_output(struct wl_listener *listener, void *data) {
 	struct wlr_output_state state;
 	wlr_output_state_init(&state);
 	wlr_output_state_set_enabled(&state, true);
-	struct wlr_output_mode *mode = wlr_output_preferred_mode(output);
-	if (mode) wlr_output_state_set_mode(&state, mode);
-	else wlr_output_state_set_custom_mode(&state, 1920, 1080, 60000);
-	wlr_output_commit_state(output, &state);
+	if (output->width == 0 || output->height == 0) {
+		struct wlr_output_mode *mode = wlr_output_preferred_mode(output);
+		if (mode) wlr_output_state_set_mode(&state, mode);
+		else wlr_output_state_set_custom_mode(&state, 1920, 1080, 60000);
+	}
+	bool committed = wlr_output_commit_state(output, &state);
 	wlr_output_state_finish(&state);
+	if (!committed) {
+		fprintf(stderr, "BLUFF-WM: failed to enable output %s (%ux%u)\n",
+			output->name, output->width, output->height);
+		return;
+	}
 	wlr_output_layout_add_auto(g_server->output_layout, output);
 	struct wlr_scene_output *scene_output = wlr_scene_output_create(g_server->scene, output);
 	struct wlr_output_layout_output *lo = wlr_output_layout_get(g_server->output_layout, output);

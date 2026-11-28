@@ -58,15 +58,16 @@ zig build run
 
 ### Try it inside your existing desktop
 
-The wlroots backend can run nested inside Wayland or X11. From a terminal in your existing session:
+When launched from a Wayland or X11 session, BLUFF-WM automatically selects that nested backend unless `WLR_BACKENDS` is explicitly set. From a terminal in your existing session:
 
 ```sh
-WLR_BACKENDS=wayland zig-out/bin/bluff-wm
+bluff-wm
 ```
 
-For an X11 desktop use:
+To select a backend explicitly, use:
 
 ```sh
+WLR_BACKENDS=wayland bluff-wm
 WLR_BACKENDS=x11 zig-out/bin/bluff-wm
 ```
 

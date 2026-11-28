@@ -3,6 +3,8 @@
     .outer_gap = 8,
     .inner_gap = 8,
     .focus_follows_pointer = true,
+    .show_cheatsheet_on_startup = true,
+    .autostart = .{},
     .binds = .{
         .overview = "Super+O",
         .cheatsheet = "Super+F1",

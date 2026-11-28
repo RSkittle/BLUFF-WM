@@ -49,7 +49,9 @@ pub const Config = struct {
     mod_key: []const u8 = "Super",
     gap: Gap = .{},
     focus_follows_pointer: bool = true,
+    show_cheatsheet_on_startup: bool = true,
     binds: Bindings = .{},
+    autostart: []const []const u8 = &.{},
 };
 
 pub const DefaultApps = struct {
@@ -133,6 +135,68 @@ fn assignString(allocator: std.mem.Allocator, source: []const u8, key: []const u
     if (valueAfter(source, key)) |value| target.* = try allocator.dupe(u8, value);
 }
 
+fn autostartValues(allocator: std.mem.Allocator, source: []const u8) ![]const []const u8 {
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    var array_start: ?usize = null;
+    var offset: usize = 0;
+    while (lines.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, " \t\r");
+        if (trimmed.len > ".autostart".len and
+            std.mem.startsWith(u8, trimmed, ".autostart") and
+            std.mem.indexOfScalar(u8, " \t:=", trimmed[".autostart".len]) != null)
+        {
+            if (std.mem.indexOfScalar(u8, trimmed, '{')) |brace| {
+                array_start = offset + brace + 1;
+                break;
+            }
+        }
+        offset += line.len + 1;
+    }
+    const start = array_start orelse return &.{};
+    var end = start;
+    while (end < source.len and source[end] != '}') : (end += 1) {}
+    if (end == source.len) return &.{};
+
+    var count: usize = 0;
+    var cursor = start;
+    while (cursor < end) {
+        if (source[cursor] == '"' or source[cursor] == '\'') {
+            const quote = source[cursor];
+            cursor += 1;
+            const value_start = cursor;
+            while (cursor < end and source[cursor] != quote) {
+                if (source[cursor] == '\\' and cursor + 1 < end) cursor += 1;
+                cursor += 1;
+            }
+            if (cursor >= end) return error.InvalidAutostartArray;
+            if (cursor > value_start) count += 1;
+        }
+        cursor += 1;
+    }
+
+    const commands = try allocator.alloc([]const u8, count);
+    cursor = start;
+    var index: usize = 0;
+    while (cursor < end) {
+        if (source[cursor] == '"' or source[cursor] == '\'') {
+            const quote = source[cursor];
+            cursor += 1;
+            const value_start = cursor;
+            while (cursor < end and source[cursor] != quote) {
+                if (source[cursor] == '\\' and cursor + 1 < end) cursor += 1;
+                cursor += 1;
+            }
+            if (cursor >= end) return error.InvalidAutostartArray;
+            if (cursor > value_start) {
+                commands[index] = try allocator.dupe(u8, source[value_start..cursor]);
+                index += 1;
+            }
+        }
+        cursor += 1;
+    }
+    return commands;
+}
+
 pub fn parseConfig(allocator: std.mem.Allocator, source: []const u8) !Config {
     var config = Config{};
     try assignString(allocator, source, ".mod_key", &config.mod_key);
@@ -142,6 +206,9 @@ pub fn parseConfig(allocator: std.mem.Allocator, source: []const u8) !Config {
         config.gap.inner = std.fmt.parseInt(i32, value, 10) catch config.gap.inner;
     if (valueAfter(source, ".focus_follows_pointer")) |value|
         config.focus_follows_pointer = std.mem.eql(u8, value, "true");
+    if (valueAfter(source, ".show_cheatsheet_on_startup")) |value|
+        config.show_cheatsheet_on_startup = std.mem.eql(u8, value, "true");
+    config.autostart = try autostartValues(allocator, source);
 
     inline for (.{ "overview", "cheatsheet", "terminal", "terminal_return", "file_manager", "file_manager_alt", "browser", "launcher", "editor", "close_window", "quit", "focus_left", "focus_right", "move_left", "move_right", "focus_next", "resize_width_increase", "resize_width_decrease", "resize_height_increase", "resize_height_decrease", "workspace_1", "workspace_2", "workspace_3", "workspace_4", "workspace_5", "workspace_6", "workspace_7", "workspace_8", "workspace_9" }) |field| {
         try assignString(allocator, source, "." ++ field, &@field(config.binds, field));
@@ -180,6 +247,8 @@ test "defaults match README" {
     try std.testing.expectEqualStrings("emacs", apps.editor);
     try std.testing.expectEqualStrings("rofi -show drun", apps.launcher);
     try std.testing.expectEqualStrings("Super", config.mod_key);
+    try std.testing.expect(config.show_cheatsheet_on_startup);
+    try std.testing.expectEqual(@as(usize, 0), config.autostart.len);
     try std.testing.expectEqualStrings("Super+O", config.binds.overview);
     try std.testing.expectEqualStrings("Super+T", config.binds.terminal);
     try std.testing.expectEqualStrings("Super+E", config.binds.file_manager);
@@ -198,6 +267,11 @@ test "config parser reads scalar and binding values" {
         \\    .outer_gap = 12,
         \\    .inner_gap = 5,
         \\    .focus_follows_pointer = false,
+        \\    .show_cheatsheet_on_startup = false,
+        \\    .autostart = .{
+        \\        "waybar",
+        \\        "nm-applet --indicator",
+        \\    },
         \\    .binds = .{
         \\        .overview = "Alt+O",
         \\        .resize_height_increase = "Alt+Shift+Equals",
@@ -208,6 +282,10 @@ test "config parser reads scalar and binding values" {
     try std.testing.expectEqual(@as(i32, 12), config.gap.outer);
     try std.testing.expectEqual(@as(i32, 5), config.gap.inner);
     try std.testing.expect(!config.focus_follows_pointer);
+    try std.testing.expect(!config.show_cheatsheet_on_startup);
+    try std.testing.expectEqual(@as(usize, 2), config.autostart.len);
+    try std.testing.expectEqualStrings("waybar", config.autostart[0]);
+    try std.testing.expectEqualStrings("nm-applet --indicator", config.autostart[1]);
     try std.testing.expectEqualStrings("Alt+O", config.binds.overview);
     try std.testing.expectEqualStrings("Alt+Shift+Equals", config.binds.resize_height_increase);
 }

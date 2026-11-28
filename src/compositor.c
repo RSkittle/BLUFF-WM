@@ -169,6 +169,8 @@ int bluff_ensure_config(void) {
 		"    .outer_gap = 8,\n"
 		"    .inner_gap = 8,\n"
 		"    .focus_follows_pointer = true,\n"
+		"    .show_cheatsheet_on_startup = true,\n"
+		"    .autostart = .{},\n"
 		"    .binds = .{\n"
 		"        .overview = \"Super+O\",\n"
 		"        .cheatsheet = \"Super+F1\",\n"
@@ -987,12 +989,24 @@ static void keyboard_key(struct wl_listener *listener, void *data) {
 	const xkb_keysym_t *syms = NULL;
 	size_t count = xkb_state_key_get_syms(keyboard->xkb_state,
 		event->keycode + 8, &syms);
-	uint32_t modifiers = keyboard->modifiers.depressed;
+	uint32_t modifiers = wlr_keyboard_get_modifiers(keyboard);
 	xkb_keysym_t symbol = count > 0 ? syms[0] : XKB_KEY_NoSymbol;
 	bool pressed = event->state == WL_KEYBOARD_KEY_STATE_PRESSED;
 	bool handled = !pressed && matches_any_binding(symbol, modifiers);
+	bool ctrl_alt = (modifiers & WLR_MODIFIER_CTRL) &&
+		(modifiers & WLR_MODIFIER_ALT);
+	bool vt_key = ctrl_alt && symbol >= XKB_KEY_F1 && symbol <= XKB_KEY_F12;
+	if (vt_key && g_server->session) {
+		if (pressed) {
+			unsigned vt = (unsigned)(symbol - XKB_KEY_F1) + 1;
+			if (!wlr_session_change_vt(g_server->session, vt))
+				fprintf(stderr, "BLUFF-WM: failed to switch to VT %u\n", vt);
+		}
+		handled = true;
+	}
 
 	if (g_server->overview_active || g_server->cheatsheet_active) {
+		if (handled) return;
 		handled = true;
 		if (pressed && symbol == XKB_KEY_Escape) {
 			if (g_server->overview_active) close_overview(false);
@@ -1015,13 +1029,6 @@ static void keyboard_key(struct wl_listener *listener, void *data) {
 	}
 
 	if (pressed) {
-		bool ctrl_alt = (modifiers & WLR_MODIFIER_CTRL) &&
-			(modifiers & WLR_MODIFIER_ALT);
-		if (ctrl_alt && symbol >= XKB_KEY_F1 && symbol <= XKB_KEY_F12) {
-			unsigned vt = (unsigned)(symbol - XKB_KEY_F1) + 1;
-			if (g_server->session && wlr_session_change_vt(g_server->session, vt))
-				handled = true;
-		}
 		if (!handled && binding_matches("BLUFF_BIND_OVERVIEW", symbol, modifiers)) {
 			open_overview();
 			handled = true;
@@ -1276,6 +1283,9 @@ int bluff_compositor_run(void) {
 	g_server->display = wl_display_create();
 	if (!g_server->display) { free(g_server); g_server = NULL; return 2; }
 	g_server->active_workspace = 0;
+	const char *show_cheatsheet = getenv("BLUFF_SHOW_CHEATSHEET_ON_STARTUP");
+	g_server->cheatsheet_active =
+		!show_cheatsheet || strcmp(show_cheatsheet, "0") != 0;
 	g_server->outer_gap = configured_gap("BLUFF_OUTER_GAP");
 	g_server->inner_gap = configured_gap("BLUFF_INNER_GAP");
 	const char *focus_follows_pointer = getenv("BLUFF_FOCUS_FOLLOWS_POINTER");
@@ -1354,6 +1364,22 @@ int bluff_compositor_run(void) {
 	setenv("WAYLAND_DISPLAY", socket, 1);
 	fprintf(stderr, "BLUFF-WM: WAYLAND_DISPLAY=%s\n", socket);
 	if (!wlr_backend_start(g_server->backend)) return 6;
+	const char *autostart_count = getenv("BLUFF_AUTOSTART_COUNT");
+	if (autostart_count && autostart_count[0]) {
+		char *end = NULL;
+		errno = 0;
+		unsigned long count = strtoul(autostart_count, &end, 10);
+		if (errno != 0 || end == autostart_count || *end != '\0' || count > 128) {
+			fprintf(stderr, "BLUFF-WM: invalid autostart command count\n");
+		} else {
+			for (unsigned long i = 0; i < count; i++) {
+				char name[64];
+				snprintf(name, sizeof(name), "BLUFF_AUTOSTART_%lu", i);
+				const char *command = getenv(name);
+				if (command && command[0]) spawn_command(command);
+			}
+		}
+	}
 	wl_display_run(g_server->display);
 	wl_display_destroy_clients(g_server->display);
 	wl_display_destroy(g_server->display);

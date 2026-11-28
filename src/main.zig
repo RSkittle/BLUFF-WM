@@ -95,6 +95,17 @@ pub fn main() !void {
     }
     try setEnvInt("BLUFF_OUTER_GAP", cfg.gap.outer);
     try setEnvInt("BLUFF_INNER_GAP", cfg.gap.inner);
+    try setEnvValue("BLUFF_SHOW_CHEATSHEET_ON_STARTUP", if (cfg.show_cheatsheet_on_startup) "1" else "0");
+    try setEnvInt("BLUFF_AUTOSTART_COUNT", @intCast(cfg.autostart.len));
+    for (cfg.autostart, 0..) |command, index| {
+        const name = try std.fmt.allocPrint(allocator, "BLUFF_AUTOSTART_{d}", .{index});
+        defer allocator.free(name);
+        var name_z: [128:0]u8 = undefined;
+        if (name.len >= name_z.len) return error.ConfigValueTooLong;
+        @memcpy(name_z[0..name.len], name);
+        name_z[name.len] = 0;
+        try setEnvValue(name_z[0..name.len :0], command);
+    }
 
     if (features.check) {
         std.debug.print("BLUFF-WM configuration and compositor modules are ready.\n", .{});

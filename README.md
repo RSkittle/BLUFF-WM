@@ -124,6 +124,8 @@ Example files are included in `examples/`. Missing files fall back to the README
 
 The keybindings are configured in `cfg.zon` under `.binds`; the shipped example lists every default binding. `Super` in a binding follows `.mod_key` (which can also be set to `Alt` or `Ctrl`). Set `.focus_follows_pointer` and the outer/inner gaps in the same file to adjust pointer focus and spacing.
 
+The keybind cheatsheet is shown at startup by default. Set `.show_cheatsheet_on_startup = false` to disable it. Run programs when the compositor starts by listing shell commands in `.autostart`, for example `.autostart = .{ "waybar", "nm-applet" }`. The commands are started after the Wayland display is ready and run asynchronously.
+
 ## Tests
 
 ```sh

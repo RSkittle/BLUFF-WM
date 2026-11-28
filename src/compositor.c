@@ -260,13 +260,17 @@ static void focus_toplevel(struct toplevel *t);
 
 static void spawn_command(const char *command) {
 	if (!command || !command[0]) return;
+	if (getenv("BLUFF_DEBUG"))
+		fprintf(stderr, "BLUFF-WM: spawning command: %s\n", command);
 	pid_t pid = fork();
 	if (pid == 0) {
 		signal(SIGCHLD, SIG_DFL);
 		const char *nested_mode = getenv("BLUFF_NESTED_MODE");
 		if (nested_mode && strcmp(nested_mode, "1") == 0) {
 			if (unsetenv("DISPLAY") != 0 ||
-					setenv("GDK_BACKEND", "wayland", 1) != 0) {
+					unsetenv("ALACRITTY_SOCKET") != 0 ||
+					setenv("GDK_BACKEND", "wayland", 1) != 0 ||
+					setenv("WINIT_UNIX_BACKEND", "wayland", 1) != 0) {
 				fprintf(stderr, "BLUFF-WM: could not configure nested app environment: %s\n",
 					strerror(errno));
 				_exit(126);
@@ -1491,6 +1495,10 @@ static void handle_new_input(struct wl_listener *listener, void *data) {
 		g_server->seat_capabilities |= WL_SEAT_CAPABILITY_POINTER;
 	}
 	wlr_seat_set_capabilities(g_server->seat, g_server->seat_capabilities);
+	if (getenv("BLUFF_DEBUG"))
+		fprintf(stderr, "BLUFF-WM: seat capabilities keyboard=%s pointer=%s\n",
+			g_server->seat_capabilities & WL_SEAT_CAPABILITY_KEYBOARD ? "yes" : "no",
+			g_server->seat_capabilities & WL_SEAT_CAPABILITY_POINTER ? "yes" : "no");
 }
 
 #if BLUFF_FEATURE_XWAYLAND

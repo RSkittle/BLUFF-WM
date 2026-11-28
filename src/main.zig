@@ -20,6 +20,19 @@ fn setEnvInt(name: [*:0]const u8, value: i32) !void {
     try setEnvValue(name, try std.fmt.bufPrint(&buffer, "{d}", .{value}));
 }
 
+fn getEnv(name: [*:0]const u8) ?[]const u8 {
+    const value = getenv(name) orelse return null;
+    return std.mem.span(value);
+}
+
+fn isNestedBackend() bool {
+    return config.isNestedBackend(
+        getEnv("WLR_BACKENDS"),
+        getEnv("WAYLAND_DISPLAY") != null,
+        getEnv("DISPLAY") != null,
+    );
+}
+
 pub fn main() !void {
     const allocator = std.heap.page_allocator;
 
@@ -51,9 +64,14 @@ pub fn main() !void {
     const apps = config.defaultApps(allocator, apps_path);
     const portal = config.portalConfig(allocator, portal_path);
     _ = portal;
+    const nested_backend = isNestedBackend();
+    const use_test_modifier =
+        config.useAlternateModifier(getEnv("BLUFF_TEST_MODE"), nested_backend);
+    const mod_key = if (use_test_modifier) "Alt" else cfg.mod_key;
 
     const app_env = .{
-        .{ "BLUFF_MOD_KEY", cfg.mod_key },
+        .{ "BLUFF_MOD_KEY", mod_key },
+        .{ "BLUFF_NESTED_MODE", if (nested_backend) "1" else "0" },
         .{ "BLUFF_FOCUS_FOLLOWS_POINTER", if (cfg.focus_follows_pointer) "1" else "0" },
         .{ "BLUFF_TERMINAL", apps.terminal },
         .{ "BLUFF_FILE_MANAGER", apps.file_manager },

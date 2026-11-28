@@ -12,6 +12,10 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <drm_fourcc.h>
+#include <fontconfig/fontconfig.h>
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include FT_SYNTHESIS_H
 #include <xkbcommon/xkbcommon.h>
 #include <wayland-server-core.h>
 #include <wlr/interfaces/wlr_buffer.h>
@@ -70,6 +74,8 @@ struct server {
 	bool overview_active;
 	bool cheatsheet_active;
 	size_t overview_selection;
+	uint32_t swallowed_keycodes[WLR_KEYBOARD_KEYS_CAP];
+	size_t swallowed_keycode_count;
 };
 
 struct toplevel {
@@ -91,7 +97,14 @@ struct toplevel {
 	char title[160];
 };
 
+struct keyboard_listener {
+	struct wl_listener listener;
+	struct wlr_keyboard *keyboard;
+};
+
 static struct server *g_server;
+static FT_Library ui_font_library;
+static FT_Face ui_font_face;
 
 static int ensure_directory(const char *path) {
 	if (mkdir(path, 0700) == 0 || errno == EEXIST) return 0;
@@ -172,35 +185,35 @@ int bluff_ensure_config(void) {
 		"    .show_cheatsheet_on_startup = true,\n"
 		"    .autostart = .{},\n"
 		"    .binds = .{\n"
-		"        .overview = \"Super+O\",\n"
-		"        .cheatsheet = \"Super+F1\",\n"
-		"        .terminal = \"Super+T\",\n"
-		"        .terminal_return = \"Super+Return\",\n"
-		"        .file_manager = \"Super+E\",\n"
-		"        .file_manager_alt = \"Super+F\",\n"
-		"        .browser = \"Super+B\",\n"
-		"        .launcher = \"Super+Space\",\n"
-		"        .editor = \"Super+Shift+E\",\n"
-		"        .close_window = \"Super+Q\",\n"
-		"        .quit = \"Super+Shift+Q\",\n"
-		"        .focus_left = \"Super+Left\",\n"
-		"        .focus_right = \"Super+Right\",\n"
-		"        .move_left = \"Super+Shift+Left\",\n"
-		"        .move_right = \"Super+Shift+Right\",\n"
-		"        .focus_next = \"Super+Tab\",\n"
-		"        .resize_width_increase = \"Super+Equals\",\n"
-		"        .resize_width_decrease = \"Super+Minus\",\n"
-		"        .resize_height_increase = \"Super+Shift+Equals\",\n"
-		"        .resize_height_decrease = \"Super+Shift+Minus\",\n"
-		"        .workspace_1 = \"Super+1\",\n"
-		"        .workspace_2 = \"Super+2\",\n"
-		"        .workspace_3 = \"Super+3\",\n"
-		"        .workspace_4 = \"Super+4\",\n"
-		"        .workspace_5 = \"Super+5\",\n"
-		"        .workspace_6 = \"Super+6\",\n"
-		"        .workspace_7 = \"Super+7\",\n"
-		"        .workspace_8 = \"Super+8\",\n"
-		"        .workspace_9 = \"Super+9\",\n"
+		"        .overview = \"MOD+O\",\n"
+		"        .cheatsheet = \"MOD+F1\",\n"
+		"        .terminal = \"MOD+T\",\n"
+		"        .terminal_return = \"MOD+Return\",\n"
+		"        .file_manager = \"MOD+E\",\n"
+		"        .file_manager_alt = \"MOD+F\",\n"
+		"        .browser = \"MOD+B\",\n"
+		"        .launcher = \"MOD+Space\",\n"
+		"        .editor = \"MOD+Shift+E\",\n"
+		"        .close_window = \"MOD+Q\",\n"
+		"        .quit = \"MOD+Shift+Q\",\n"
+		"        .focus_left = \"MOD+Left\",\n"
+		"        .focus_right = \"MOD+Right\",\n"
+		"        .move_left = \"MOD+Shift+Left\",\n"
+		"        .move_right = \"MOD+Shift+Right\",\n"
+		"        .focus_next = \"MOD+Tab\",\n"
+		"        .resize_width_increase = \"MOD+Equals\",\n"
+		"        .resize_width_decrease = \"MOD+Minus\",\n"
+		"        .resize_height_increase = \"MOD+Shift+Equals\",\n"
+		"        .resize_height_decrease = \"MOD+Shift+Minus\",\n"
+		"        .workspace_1 = \"MOD+1\",\n"
+		"        .workspace_2 = \"MOD+2\",\n"
+		"        .workspace_3 = \"MOD+3\",\n"
+		"        .workspace_4 = \"MOD+4\",\n"
+		"        .workspace_5 = \"MOD+5\",\n"
+		"        .workspace_6 = \"MOD+6\",\n"
+		"        .workspace_7 = \"MOD+7\",\n"
+		"        .workspace_8 = \"MOD+8\",\n"
+		"        .workspace_9 = \"MOD+9\",\n"
 		"    },\n"
 		"}\n";
 	static const char apps[] =
@@ -299,38 +312,6 @@ struct ui_pixel_buffer {
 	size_t stride;
 };
 
-struct bitmap_glyph {
-	char character;
-	uint8_t rows[7];
-};
-
-static const struct bitmap_glyph bitmap_font[] = {
-	{'A', {14, 17, 17, 31, 17, 17, 17}}, {'B', {30, 17, 17, 30, 17, 17, 30}},
-	{'C', {14, 17, 16, 16, 16, 17, 14}}, {'D', {30, 17, 17, 17, 17, 17, 30}},
-	{'E', {31, 16, 16, 30, 16, 16, 31}}, {'F', {31, 16, 16, 30, 16, 16, 16}},
-	{'G', {14, 17, 16, 23, 17, 17, 15}}, {'H', {17, 17, 17, 31, 17, 17, 17}},
-	{'I', {14, 4, 4, 4, 4, 4, 14}}, {'J', {7, 2, 2, 2, 18, 18, 12}},
-	{'K', {17, 18, 20, 24, 20, 18, 17}}, {'L', {16, 16, 16, 16, 16, 16, 31}},
-	{'M', {17, 27, 21, 21, 17, 17, 17}}, {'N', {17, 25, 21, 19, 17, 17, 17}},
-	{'O', {14, 17, 17, 17, 17, 17, 14}}, {'P', {30, 17, 17, 30, 16, 16, 16}},
-	{'Q', {14, 17, 17, 17, 21, 18, 13}}, {'R', {30, 17, 17, 30, 20, 18, 17}},
-	{'S', {15, 16, 16, 14, 1, 1, 30}}, {'T', {31, 4, 4, 4, 4, 4, 4}},
-	{'U', {17, 17, 17, 17, 17, 17, 14}}, {'V', {17, 17, 17, 17, 17, 10, 4}},
-	{'W', {17, 17, 17, 21, 21, 21, 10}}, {'X', {17, 17, 10, 4, 10, 17, 17}},
-	{'Y', {17, 17, 10, 4, 4, 4, 4}}, {'Z', {31, 1, 2, 4, 8, 16, 31}},
-	{'0', {14, 17, 19, 21, 25, 17, 14}}, {'1', {4, 12, 4, 4, 4, 4, 14}},
-	{'2', {14, 17, 1, 2, 4, 8, 31}}, {'3', {30, 1, 1, 14, 1, 1, 30}},
-	{'4', {2, 6, 10, 18, 31, 2, 2}}, {'5', {31, 16, 16, 30, 1, 1, 30}},
-	{'6', {14, 16, 16, 30, 17, 17, 14}}, {'7', {31, 1, 2, 4, 8, 8, 8}},
-	{'8', {14, 17, 17, 14, 17, 17, 14}}, {'9', {14, 17, 17, 15, 1, 1, 14}},
-	{'+', {0, 4, 4, 31, 4, 4, 0}}, {'-', {0, 0, 0, 31, 0, 0, 0}},
-	{'=', {0, 31, 0, 31, 0, 0, 0}}, {':', {0, 4, 4, 0, 4, 4, 0}},
-	{'/', {1, 2, 2, 4, 8, 8, 16}}, {'.', {0, 0, 0, 0, 0, 12, 12}},
-	{'?', {14, 17, 1, 2, 4, 0, 4}}, {'>', {16, 8, 4, 2, 4, 8, 16}},
-	{'(', {2, 4, 8, 8, 8, 4, 2}}, {')', {8, 4, 2, 2, 2, 4, 8}},
-	{'[', {14, 8, 8, 8, 8, 8, 14}}, {']', {14, 2, 2, 2, 2, 2, 14}},
-};
-
 static void ui_buffer_destroy(struct wlr_buffer *base) {
 	struct ui_pixel_buffer *buffer = wl_container_of(base, buffer, base);
 	free(buffer->pixels);
@@ -381,46 +362,116 @@ static void ui_fill_rect(struct ui_pixel_buffer *buffer, int x, int y, int width
 	int start_y = y < 0 ? 0 : y;
 	int end_x = x + width > max_x ? max_x : x + width;
 	int end_y = y + height > max_y ? max_y : y + height;
+	uint32_t alpha = color >> 24;
+	uint32_t red = ((color >> 16) & 0xFF) * alpha / 255;
+	uint32_t green = ((color >> 8) & 0xFF) * alpha / 255;
+	uint32_t blue = (color & 0xFF) * alpha / 255;
+	uint32_t premultiplied = (alpha << 24) | (red << 16) | (green << 8) | blue;
 	for (int py = start_y; py < end_y; py++) {
 		for (int px = start_x; px < end_x; px++)
-			buffer->pixels[(size_t)py * (size_t)buffer->base.width + (size_t)px] = color;
+			buffer->pixels[(size_t)py * (size_t)buffer->base.width + (size_t)px] =
+				premultiplied;
+	}
+}
+
+static bool ui_init_font(void) {
+	if (FT_Init_FreeType(&ui_font_library) != 0) return false;
+	const char *font_path = getenv("BLUFF_FONT");
+	if (font_path && font_path[0] &&
+			FT_New_Face(ui_font_library, font_path, 0, &ui_font_face) == 0)
+		return true;
+
+	FcConfig *config = FcInitLoadConfigAndFonts();
+	if (!config) return false;
+	FcPattern *pattern = FcPatternCreate();
+	if (!pattern) {
+		FcConfigDestroy(config);
+		return false;
+	}
+	FcPatternAddString(pattern, FC_FAMILY, (const FcChar8 *)"sans-serif");
+	FcPatternAddInteger(pattern, FC_WEIGHT, FC_WEIGHT_REGULAR);
+	FcResult result;
+	FcPattern *match = FcFontMatch(config, pattern, &result);
+	FcPatternDestroy(pattern);
+	FcConfigDestroy(config);
+	if (!match) return false;
+	FcChar8 *match_path = NULL;
+	bool found = FcPatternGetString(match, FC_FILE, 0, &match_path) == FcResultMatch;
+	int error = found ?
+		FT_New_Face(ui_font_library, (const char *)match_path, 0, &ui_font_face) : 1;
+	FcPatternDestroy(match);
+	return error == 0;
+}
+
+static void ui_font_cleanup(void) {
+	if (ui_font_face) {
+		FT_Done_Face(ui_font_face);
+		ui_font_face = NULL;
+	}
+	if (ui_font_library) {
+		FT_Done_FreeType(ui_font_library);
+		ui_font_library = NULL;
 	}
 }
 
 static void display_binding(char *output, size_t output_size, const char *binding) {
 	const char *mod_name = getenv("BLUFF_MOD_KEY");
 	if (!mod_name || !mod_name[0]) mod_name = "Super";
-	if (binding && strncasecmp(binding, "Super+", 6) == 0 &&
-			strcasecmp(mod_name, "Super") != 0)
-		snprintf(output, output_size, "%s%s", mod_name, binding + 5);
+	if (binding && (strncasecmp(binding, "MOD+", 4) == 0 ||
+			strncasecmp(binding, "Super+", 6) == 0))
+		snprintf(output, output_size, "%s%s", strcasecmp(mod_name, "Super") == 0 ?
+			"MOD" : mod_name,
+			binding + (strncasecmp(binding, "MOD+", 4) == 0 ? 3 : 5));
 	else
 		snprintf(output, output_size, "%s", binding ? binding : "UNBOUND");
 }
 
-static const struct bitmap_glyph *ui_find_glyph(char character) {
-	if (character >= 'a' && character <= 'z') character -= 'a' - 'A';
-	for (size_t i = 0; i < sizeof(bitmap_font) / sizeof(bitmap_font[0]); i++) {
-		if (bitmap_font[i].character == character) return &bitmap_font[i];
-	}
-	return NULL;
+static uint32_t ui_blend_pixel(uint32_t destination, uint32_t color,
+		uint32_t coverage) {
+	uint32_t alpha = ((color >> 24) * coverage + 127) / 255;
+	uint32_t inverse = 255 - alpha;
+	uint32_t red = ((((color >> 16) & 0xFF) * alpha + 127) / 255) +
+		(((destination >> 16) & 0xFF) * inverse + 127) / 255;
+	uint32_t green = ((((color >> 8) & 0xFF) * alpha + 127) / 255) +
+		(((destination >> 8) & 0xFF) * inverse + 127) / 255;
+	uint32_t blue = (((color & 0xFF) * alpha + 127) / 255) +
+		((destination & 0xFF) * inverse + 127) / 255;
+	uint32_t out_alpha = alpha + ((destination >> 24) * inverse + 127) / 255;
+	if (red > 255) red = 255;
+	if (green > 255) green = 255;
+	if (blue > 255) blue = 255;
+	if (out_alpha > 255) out_alpha = 255;
+	return (out_alpha << 24) | (red << 16) | (green << 8) | blue;
 }
 
-static int ui_draw_text(struct ui_pixel_buffer *buffer, int x, int y,
-		const char *text, int scale, uint32_t color) {
-	if (!text || scale <= 0) return x;
-	for (; *text; text++) {
-		const struct bitmap_glyph *glyph = ui_find_glyph(*text);
-		if (!glyph) glyph = ui_find_glyph('?');
-		if (glyph) {
-			for (int row = 0; row < 7; row++) {
-				for (int column = 0; column < 5; column++) {
-					if (glyph->rows[row] & (1u << (4 - column)))
-						ui_fill_rect(buffer, x + column * scale, y + row * scale,
-							scale, scale, color);
-				}
+static int ui_draw_text(struct ui_pixel_buffer *buffer, int x, int baseline,
+		const char *text, unsigned size, uint32_t color) {
+	if (!text || !ui_font_face || FT_Set_Pixel_Sizes(ui_font_face, 0, size) != 0)
+		return x;
+	for (const unsigned char *character = (const unsigned char *)text;
+			*character; character++) {
+		if (FT_Load_Char(ui_font_face, *character,
+				FT_LOAD_RENDER | FT_LOAD_TARGET_NORMAL) != 0)
+			continue;
+		FT_GlyphSlot glyph = ui_font_face->glyph;
+		FT_Bitmap *bitmap = &glyph->bitmap;
+		int left = x + glyph->bitmap_left;
+		int top = baseline - glyph->bitmap_top;
+		for (unsigned row = 0; row < bitmap->rows; row++) {
+			int py = top + (int)row;
+			if (py < 0 || py >= buffer->base.height) continue;
+			for (unsigned column = 0; column < bitmap->width; column++) {
+				int px = left + (int)column;
+				if (px < 0 || px >= buffer->base.width) continue;
+				unsigned char coverage = bitmap->buffer[
+					(size_t)row * (size_t)bitmap->pitch + column];
+				if (!coverage) continue;
+				size_t index = (size_t)py * (size_t)buffer->base.width + (size_t)px;
+				buffer->pixels[index] = ui_blend_pixel(buffer->pixels[index],
+					color, coverage);
 			}
 		}
-		x += 6 * scale;
+		x += glyph->advance.x >> 6;
 		if (x >= buffer->base.width) break;
 	}
 	return x;
@@ -464,74 +515,90 @@ static void destroy_ui_scene(void) {
 static void draw_cheatsheet(struct ui_pixel_buffer *buffer) {
 	int width = buffer->base.width;
 	int height = buffer->base.height;
-	ui_fill_rect(buffer, 0, 0, width, height, 0xD9101520);
-	int panel_width = width - 64 < 1100 ? width - 64 : 1100;
-	int panel_height = height - 64 < 760 ? height - 64 : 760;
-	if (panel_width < 320 || panel_height < 280) return;
+	ui_fill_rect(buffer, 0, 0, width, height, 0x8B080C14);
+	int panel_width = width - 64 < 1120 ? width - 64 : 1120;
+	int panel_height = height - 48 < 760 ? height - 48 : 760;
+	if (panel_width < 440 || panel_height < 240) return;
 	int left = (width - panel_width) / 2;
 	int top = (height - panel_height) / 2;
-	ui_fill_rect(buffer, left, top, panel_width, panel_height, 0xF0263042);
-	ui_fill_rect(buffer, left, top, panel_width, 4, 0xFF62D6C8);
-	ui_draw_text(buffer, left + 32, top + 28, "BLUFF WM KEYBINDS", 3, 0xFFFFFFFF);
-	ui_draw_text(buffer, left + 32, top + 64, "ESC CLOSES THIS CHEATSHEET", 2, 0xFF9BAFC4);
+	ui_fill_rect(buffer, left, top, panel_width, panel_height, 0xF0161D2A);
+	ui_fill_rect(buffer, left, top, panel_width, 3, 0xFF60D4C1);
+	ui_fill_rect(buffer, left + 26, top + 20, 38, 38, 0xFF60D4C1);
+	ui_draw_text(buffer, left + 34, top + 47, "B", 25, 0xFF101722);
+	ui_draw_text(buffer, left + 82, top + 45, "BLUFF", 27, 0xFFF2F5FA);
+	ui_draw_text(buffer, left + 180, top + 44, "KEYBOARD SHORTCUTS", 17, 0xFFB5C0D0);
+	ui_draw_text(buffer, left + 82, top + 68,
+		"Select a window, launch an app, or change workspace.", 13, 0xFF8F9DAF);
+	ui_fill_rect(buffer, left + 26, top + 88, panel_width - 52, 1, 0xFF354052);
+
 	const char *bindings[][3] = {
-		{"BLUFF_BIND_OVERVIEW", NULL, "WINDOW OVERVIEW"},
-		{"BLUFF_BIND_CHEATSHEET", NULL, "KEYBIND CHEATSHEET"},
-		{"BLUFF_BIND_TERMINAL", "BLUFF_BIND_TERMINAL_RETURN", "OPEN TERMINAL"},
-		{"BLUFF_BIND_FILE_MANAGER", "BLUFF_BIND_FILE_MANAGER_ALT", "OPEN FILE MANAGER"},
-		{"BLUFF_BIND_BROWSER", NULL, "OPEN BROWSER"},
-		{"BLUFF_BIND_LAUNCHER", NULL, "APPLICATION LAUNCHER"},
-		{"BLUFF_BIND_EDITOR", NULL, "OPEN EDITOR"},
-		{"BLUFF_BIND_CLOSE_WINDOW", NULL, "CLOSE WINDOW"},
-		{"BLUFF_BIND_QUIT", NULL, "QUIT COMPOSITOR"},
-		{"BLUFF_BIND_FOCUS_LEFT", NULL, "FOCUS LEFT"},
-		{"BLUFF_BIND_FOCUS_RIGHT", NULL, "FOCUS RIGHT"},
-		{"BLUFF_BIND_MOVE_LEFT", NULL, "MOVE WINDOW LEFT"},
-		{"BLUFF_BIND_MOVE_RIGHT", NULL, "MOVE WINDOW RIGHT"},
-		{"BLUFF_BIND_FOCUS_NEXT", NULL, "FOCUS NEXT WINDOW"},
-		{"BLUFF_BIND_RESIZE_WIDTH_INCREASE", NULL, "WIDEN WINDOW"},
-		{"BLUFF_BIND_RESIZE_WIDTH_DECREASE", NULL, "NARROW WINDOW"},
-		{"BLUFF_BIND_RESIZE_HEIGHT_INCREASE", NULL, "TALLER WINDOW"},
-		{"BLUFF_BIND_RESIZE_HEIGHT_DECREASE", NULL, "SHORTER WINDOW"},
-		{"BLUFF_BIND_WORKSPACE_1", NULL, "WORKSPACE 1"},
-		{"BLUFF_BIND_WORKSPACE_2", NULL, "WORKSPACE 2"},
-		{"BLUFF_BIND_WORKSPACE_3", NULL, "WORKSPACE 3"},
-		{"BLUFF_BIND_WORKSPACE_4", NULL, "WORKSPACE 4"},
-		{"BLUFF_BIND_WORKSPACE_5", NULL, "WORKSPACE 5"},
-		{"BLUFF_BIND_WORKSPACE_6", NULL, "WORKSPACE 6"},
-		{"BLUFF_BIND_WORKSPACE_7", NULL, "WORKSPACE 7"},
-		{"BLUFF_BIND_WORKSPACE_8", NULL, "WORKSPACE 8"},
-		{"BLUFF_BIND_WORKSPACE_9", NULL, "WORKSPACE 9"},
+		{"BLUFF_BIND_OVERVIEW", NULL, "Window overview"},
+		{"BLUFF_BIND_CHEATSHEET", NULL, "Toggle shortcuts"},
+		{"BLUFF_BIND_TERMINAL", "BLUFF_BIND_TERMINAL_RETURN", "Terminal"},
+		{"BLUFF_BIND_FILE_MANAGER", "BLUFF_BIND_FILE_MANAGER_ALT", "File manager"},
+		{"BLUFF_BIND_BROWSER", NULL, "Web browser"},
+		{"BLUFF_BIND_LAUNCHER", NULL, "Application launcher"},
+		{"BLUFF_BIND_EDITOR", NULL, "Text editor"},
+		{"BLUFF_BIND_CLOSE_WINDOW", NULL, "Close focused window"},
+		{"BLUFF_BIND_QUIT", NULL, "Quit BLUFF-WM"},
+		{"BLUFF_BIND_FOCUS_LEFT", NULL, "Focus previous window"},
+		{"BLUFF_BIND_FOCUS_RIGHT", NULL, "Focus next window"},
+		{"BLUFF_BIND_MOVE_LEFT", NULL, "Move window left"},
+		{"BLUFF_BIND_MOVE_RIGHT", NULL, "Move window right"},
+		{"BLUFF_BIND_FOCUS_NEXT", NULL, "Cycle focus"},
+		{"BLUFF_BIND_RESIZE_WIDTH_INCREASE", NULL, "Widen window"},
+		{"BLUFF_BIND_RESIZE_WIDTH_DECREASE", NULL, "Narrow window"},
+		{"BLUFF_BIND_RESIZE_HEIGHT_INCREASE", NULL, "Increase window height"},
+		{"BLUFF_BIND_RESIZE_HEIGHT_DECREASE", NULL, "Decrease window height"},
+		{"BLUFF_BIND_WORKSPACE_1", NULL, "Workspace 1"},
+		{"BLUFF_BIND_WORKSPACE_2", NULL, "Workspace 2"},
+		{"BLUFF_BIND_WORKSPACE_3", NULL, "Workspace 3"},
+		{"BLUFF_BIND_WORKSPACE_4", NULL, "Workspace 4"},
+		{"BLUFF_BIND_WORKSPACE_5", NULL, "Workspace 5"},
+		{"BLUFF_BIND_WORKSPACE_6", NULL, "Workspace 6"},
+		{"BLUFF_BIND_WORKSPACE_7", NULL, "Workspace 7"},
+		{"BLUFF_BIND_WORKSPACE_8", NULL, "Workspace 8"},
+		{"BLUFF_BIND_WORKSPACE_9", NULL, "Workspace 9"},
 	};
-	int scale = panel_width >= 760 ? 2 : 1;
-	int first_y = top + 110;
-	int column_width = panel_width / 2;
-	size_t rows_per_column =
-		(sizeof(bindings) / sizeof(bindings[0]) + 1) / 2;
-	int row_height = (panel_height - 150) / (int)rows_per_column;
-	if (row_height < 8 * scale) row_height = 8 * scale;
+	int column_width = (panel_width - 72) / 2;
+	int first_y = top + 128;
+	int available_height = panel_height - 176;
+	int row_height = available_height / 18;
+	if (row_height < 20) row_height = 20;
+	if (row_height > 30) row_height = 30;
+	const char *mod_name = getenv("BLUFF_MOD_KEY");
+	if (!mod_name || !mod_name[0]) mod_name = "Super";
+	char description[112];
+	snprintf(description, sizeof(description), "MOD = %s    ESC closes this panel", mod_name);
+	ui_draw_text(buffer, left + 28, top + panel_height - 24,
+		description, 12, 0xFF8F9DAF);
 	for (size_t i = 0; i < sizeof(bindings) / sizeof(bindings[0]); i++) {
-		int column = (int)(i / rows_per_column);
-		int row = (int)(i % rows_per_column);
-		int x = left + 32 + column * column_width;
+		int column = i < 9 ? 0 : 1;
+		int row = column == 0 ? (int)i : (int)(i - 9);
+		int x = left + 28 + column * (column_width + 16);
 		int y = first_y + row * row_height;
-		char line[160];
 		const char *key = getenv(bindings[i][0]);
 		const char *alternate = bindings[i][1] ? getenv(bindings[i][1]) : NULL;
-		char key_display[64];
-		char alternate_display[64];
+		char key_display[80] = {0};
+		char alternate_display[80] = {0};
 		display_binding(key_display, sizeof(key_display), key);
 		if (alternate && alternate[0]) {
 			display_binding(alternate_display, sizeof(alternate_display), alternate);
-			snprintf(line, sizeof(line), "%s / %s  %s",
-				key_display, alternate_display, bindings[i][2]);
-		} else {
-			snprintf(line, sizeof(line), "%s  %s", key_display, bindings[i][2]);
+			size_t used = strlen(key_display);
+			snprintf(key_display + used, sizeof(key_display) - used,
+				" / %s", alternate_display);
 		}
-		ui_draw_text(buffer, x, y, line, scale, 0xFFE7EEF7);
+		int key_width = (int)strlen(key_display) * 7 + 20;
+		if (key_width > column_width / 2) key_width = column_width / 2;
+		ui_fill_rect(buffer, x, y - 16, key_width, 24, 0xFF252F3E);
+		ui_draw_text(buffer, x + 10, y, key_display, 12, 0xFF77DCCB);
+		ui_draw_text(buffer, x + key_width + 10, y,
+			bindings[i][2], 14, 0xFFE9EDF4);
 	}
-	ui_draw_text(buffer, left + 32, top + panel_height - 34,
-		"OVERVIEW: ARROWS OR TAB SELECT, ENTER FOCUSES", scale, 0xFF9BAFC4);
+	ui_fill_rect(buffer, left + 28, top + panel_height - 44, panel_width - 56,
+		1, 0xFF354052);
+	ui_draw_text(buffer, left + panel_width - 300, top + panel_height - 24,
+		"OVERVIEW: ARROWS / TAB  ENTER SELECTS", 12, 0xFF8F9DAF);
 }
 
 static void refresh_ui_scene(void) {
@@ -566,16 +633,16 @@ static void refresh_ui_scene(void) {
 			ui_fill_rect(buffer, ox + x + tile_width - 4, oy + y, 4, tile_height, color);
 			ui_fill_rect(buffer, ox + x + 8, oy + y + 8, tile_width - 16, 24, 0xDD17212E);
 			char label[180];
-			const char *title = t->xdg->title ? t->xdg->title : "UNTITLED";
+			const char *title = t->title[0] ? t->title : "Untitled";
 			snprintf(label, sizeof(label), "%d: %.150s", index + 1, title);
-			ui_draw_text(buffer, ox + x + 14, oy + y + 14, label, 1, 0xFFFFFFFF);
+			ui_draw_text(buffer, ox + x + 14, oy + y + 26, label, 13, 0xFFFFFFFF);
 			index++;
 		}
 		ui_fill_rect(buffer, 0, height - 34, width, 34, 0xD917212E);
-		ui_draw_text(buffer, 20, height - 24,
+		ui_draw_text(buffer, 20, height - 12,
 			count == 0 ? "NO WINDOWS OPEN" :
 				"ARROWS OR TAB SELECT  ENTER FOCUS  ESC EXIT",
-			1, 0xFFFFFFFF);
+			13, 0xFFFFFFFF);
 	}
 	g_server->ui_scene = wlr_scene_tree_create(&g_server->scene->tree);
 	if (!g_server->ui_scene) {
@@ -615,8 +682,7 @@ static void reapply_layout(void) {
 
 	index = 0;
 	wl_list_for_each(t, &g_server->toplevels, link) {
-		if (!t->mapped || t->workspace != g_server->active_workspace ||
-			g_server->cheatsheet_active) {
+		if (!t->mapped || t->workspace != g_server->active_workspace) {
 			if (t->scene) wlr_scene_node_set_enabled(&t->scene->node, false);
 			continue;
 		}
@@ -812,7 +878,7 @@ static bool binding_matches(const char *environment_name, xkb_keysym_t symbol,
 	char *save = NULL;
 	for (char *part = strtok_r(copy, "+", &save); part;
 			part = strtok_r(NULL, "+", &save)) {
-		if (strcasecmp(part, "Super") == 0) {
+		if (strcasecmp(part, "MOD") == 0 || strcasecmp(part, "Super") == 0) {
 			const char *mod_name = getenv("BLUFF_MOD_KEY");
 			if (mod_name && strcasecmp(mod_name, "Alt") == 0)
 				required |= WLR_MODIFIER_ALT;
@@ -845,6 +911,45 @@ static bool binding_matches(const char *environment_name, xkb_keysym_t symbol,
 	if (expected == XKB_KEY_plus) expected = XKB_KEY_equal;
 	if (expected == XKB_KEY_underscore) expected = XKB_KEY_minus;
 	return xkb_keysym_to_lower(symbol) == xkb_keysym_to_lower(expected);
+}
+
+static bool xkb_modifier_active(struct wlr_keyboard *keyboard, const char *name) {
+	xkb_mod_index_t index = xkb_keymap_mod_get_index(keyboard->keymap, name);
+	return index != XKB_MOD_INVALID &&
+		xkb_state_mod_index_is_active(keyboard->xkb_state, index,
+			XKB_STATE_MODS_EFFECTIVE) > 0;
+}
+
+static uint32_t active_modifiers(struct wlr_keyboard *keyboard) {
+	uint32_t modifiers = 0;
+	if (xkb_modifier_active(keyboard, XKB_MOD_NAME_SHIFT))
+		modifiers |= WLR_MODIFIER_SHIFT;
+	if (xkb_modifier_active(keyboard, XKB_MOD_NAME_CTRL))
+		modifiers |= WLR_MODIFIER_CTRL;
+	if (xkb_modifier_active(keyboard, XKB_MOD_NAME_ALT))
+		modifiers |= WLR_MODIFIER_ALT;
+	if (xkb_modifier_active(keyboard, XKB_MOD_NAME_LOGO))
+		modifiers |= WLR_MODIFIER_LOGO;
+	return modifiers;
+}
+
+static bool consume_swallowed_keycode(uint32_t keycode) {
+	for (size_t i = 0; i < g_server->swallowed_keycode_count; i++) {
+		if (g_server->swallowed_keycodes[i] != keycode) continue;
+		g_server->swallowed_keycode_count--;
+		g_server->swallowed_keycodes[i] =
+			g_server->swallowed_keycodes[g_server->swallowed_keycode_count];
+		return true;
+	}
+	return false;
+}
+
+static void remember_swallowed_keycode(uint32_t keycode) {
+	for (size_t i = 0; i < g_server->swallowed_keycode_count; i++) {
+		if (g_server->swallowed_keycodes[i] == keycode) return;
+	}
+	if (g_server->swallowed_keycode_count == WLR_KEYBOARD_KEYS_CAP) return;
+	g_server->swallowed_keycodes[g_server->swallowed_keycode_count++] = keycode;
 }
 
 static bool matches_any_binding(xkb_keysym_t symbol, uint32_t modifiers) {
@@ -988,35 +1093,41 @@ static void move_overview_selection(int direction) {
 }
 
 static void keyboard_key(struct wl_listener *listener, void *data) {
-	(void)listener;
-	struct wlr_keyboard *keyboard = g_server->keyboard;
+	struct keyboard_listener *key_listener =
+		wl_container_of(listener, key_listener, listener);
+	struct wlr_keyboard *keyboard = key_listener->keyboard;
 	struct wlr_keyboard_key_event *event = data;
 	const xkb_keysym_t *syms = NULL;
 	size_t count = xkb_state_key_get_syms(keyboard->xkb_state,
 		event->keycode + 8, &syms);
-	uint32_t modifiers = wlr_keyboard_get_modifiers(keyboard);
+	uint32_t modifiers = active_modifiers(keyboard);
 	xkb_keysym_t symbol = count > 0 ? syms[0] : XKB_KEY_NoSymbol;
 	bool pressed = event->state == WL_KEYBOARD_KEY_STATE_PRESSED;
-	bool handled = !pressed && matches_any_binding(symbol, modifiers);
+	bool handled = !pressed && consume_swallowed_keycode(event->keycode);
+	if (!pressed && !handled) handled = matches_any_binding(symbol, modifiers);
 	bool ctrl_alt = (modifiers & WLR_MODIFIER_CTRL) &&
 		(modifiers & WLR_MODIFIER_ALT);
 	bool vt_key = ctrl_alt && symbol >= XKB_KEY_F1 && symbol <= XKB_KEY_F12;
-	if (vt_key && g_server->session) {
+	if (vt_key) {
 		if (pressed) {
-			unsigned vt = (unsigned)(symbol - XKB_KEY_F1) + 1;
-			if (!wlr_session_change_vt(g_server->session, vt))
-				fprintf(stderr, "BLUFF-WM: failed to switch to VT %u\n", vt);
+			if (g_server->session) {
+				unsigned vt = (unsigned)(symbol - XKB_KEY_F1) + 1;
+				if (!wlr_session_change_vt(g_server->session, vt))
+					fprintf(stderr, "BLUFF-WM: failed to switch to VT %u\n", vt);
+			} else {
+				fprintf(stderr,
+					"BLUFF-WM: VT switching requires an active logind/libseat session; nested mode cannot switch the host TTY\n");
+			}
 		}
-		handled = true;
+		handled = g_server->session != NULL;
 	}
 
-	if (g_server->overview_active || g_server->cheatsheet_active) {
+	if (g_server->overview_active) {
 		if (handled) return;
 		handled = true;
 		if (pressed && symbol == XKB_KEY_Escape) {
-			if (g_server->overview_active) close_overview(false);
-			else close_cheatsheet();
-		} else if (pressed && g_server->overview_active) {
+			close_overview(false);
+		} else if (pressed) {
 			if (binding_matches("BLUFF_BIND_OVERVIEW", symbol, modifiers))
 				close_overview(false);
 			else if (symbol == XKB_KEY_Return || symbol == XKB_KEY_KP_Enter)
@@ -1026,10 +1137,26 @@ static void keyboard_key(struct wl_listener *listener, void *data) {
 				move_overview_selection(1);
 			else if (symbol == XKB_KEY_Up) move_overview_selection(-2);
 			else if (symbol == XKB_KEY_Down) move_overview_selection(2);
-		} else if (pressed && g_server->cheatsheet_active &&
-				binding_matches("BLUFF_BIND_CHEATSHEET", symbol, modifiers)) {
-			close_cheatsheet();
 		}
+		if (pressed) remember_swallowed_keycode(event->keycode);
+		return;
+	}
+
+	if (g_server->cheatsheet_active && pressed) {
+		if (symbol == XKB_KEY_Escape) {
+			close_cheatsheet();
+			remember_swallowed_keycode(event->keycode);
+			return;
+		}
+		if (binding_matches("BLUFF_BIND_CHEATSHEET", symbol, modifiers)) {
+			close_cheatsheet();
+			remember_swallowed_keycode(event->keycode);
+			return;
+		}
+	}
+
+	if (g_server->cheatsheet_active && !pressed &&
+				binding_matches("BLUFF_BIND_CHEATSHEET", symbol, modifiers)) {
 		return;
 	}
 
@@ -1126,14 +1253,17 @@ static void keyboard_key(struct wl_listener *listener, void *data) {
 			}
 		}
 	}
+	if (pressed && handled) remember_swallowed_keycode(event->keycode);
 	if (!handled) wlr_seat_keyboard_notify_key(g_server->seat,
 		event->time_msec, event->keycode, event->state);
 }
 
 static void keyboard_modifiers(struct wl_listener *listener, void *data) {
-	(void)listener;
-	struct wlr_keyboard *keyboard = g_server->keyboard;
+	struct keyboard_listener *key_listener =
+		wl_container_of(listener, key_listener, listener);
+	struct wlr_keyboard *keyboard = key_listener->keyboard;
 	(void)data;
+	g_server->keyboard = keyboard;
 	wlr_seat_set_keyboard(g_server->seat, keyboard);
 	wlr_seat_keyboard_notify_modifiers(g_server->seat, &keyboard->modifiers);
 }
@@ -1200,15 +1330,17 @@ static void handle_new_input(struct wl_listener *listener, void *data) {
 		xkb_context_unref(context);
 		g_server->keyboard = keyboard;
 		wlr_seat_set_keyboard(g_server->seat, keyboard);
-		struct wl_listener *key_listener = calloc(1, sizeof(*key_listener));
-		struct wl_listener *mod_listener = calloc(1, sizeof(*mod_listener));
+		struct keyboard_listener *key_listener = calloc(1, sizeof(*key_listener));
+		struct keyboard_listener *mod_listener = calloc(1, sizeof(*mod_listener));
 		if (key_listener) {
-			key_listener->notify = keyboard_key;
-			wl_signal_add(&keyboard->events.key, key_listener);
+			key_listener->keyboard = keyboard;
+			key_listener->listener.notify = keyboard_key;
+			wl_signal_add(&keyboard->events.key, &key_listener->listener);
 		}
 		if (mod_listener) {
-			mod_listener->notify = keyboard_modifiers;
-			wl_signal_add(&keyboard->events.modifiers, mod_listener);
+			mod_listener->keyboard = keyboard;
+			mod_listener->listener.notify = keyboard_modifiers;
+			wl_signal_add(&keyboard->events.modifiers, &mod_listener->listener);
 		}
 		capabilities |= WL_SEAT_CAPABILITY_KEYBOARD;
 	}
@@ -1285,6 +1417,8 @@ int bluff_compositor_run(void) {
 	signal(SIGCHLD, SIG_IGN);
 	g_server = calloc(1, sizeof(*g_server));
 	if (!g_server) return 1;
+	if (!ui_init_font())
+		fprintf(stderr, "BLUFF-WM: no scalable font found for overlay text; set BLUFF_FONT\n");
 	g_server->display = wl_display_create();
 	if (!g_server->display) { free(g_server); g_server = NULL; return 2; }
 	g_server->active_workspace = 0;
@@ -1352,7 +1486,9 @@ int bluff_compositor_run(void) {
 	wl_signal_add(&g_server->seat->events.request_set_cursor, &g_server->request_cursor);
 
 #if BLUFF_FEATURE_XWAYLAND
-	if (access("/usr/bin/Xwayland", X_OK) == 0) {
+	const char *nested_mode = getenv("BLUFF_NESTED_MODE");
+	if ((!nested_mode || strcmp(nested_mode, "1") != 0) &&
+			access("/usr/bin/Xwayland", X_OK) == 0) {
 		g_server->xwayland = wlr_xwayland_create(g_server->display,
 			g_server->compositor, true);
 		if (g_server->xwayland) {
@@ -1388,6 +1524,7 @@ int bluff_compositor_run(void) {
 	wl_display_run(g_server->display);
 	wl_display_destroy_clients(g_server->display);
 	wl_display_destroy(g_server->display);
+	ui_font_cleanup();
 #if BLUFF_FEATURE_XWAYLAND
 	if (g_server->xwayland) wlr_xwayland_destroy(g_server->xwayland);
 #endif

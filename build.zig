@@ -43,6 +43,8 @@ pub fn build(b: *std.Build) void {
         exe.root_module.link_libc = true;
         exe.root_module.addIncludePath(b.path("src/protocol"));
         exe.root_module.linkSystemLibrary(wlroots_pkg, .{ .use_pkg_config = .force });
+        exe.root_module.linkSystemLibrary("freetype2", .{ .use_pkg_config = .force });
+        exe.root_module.linkSystemLibrary("fontconfig", .{ .use_pkg_config = .force });
         exe.root_module.linkSystemLibrary("wayland-server", .{});
         exe.root_module.linkSystemLibrary("xkbcommon", .{});
         exe.root_module.addCSourceFile(c_source);
@@ -50,6 +52,8 @@ pub fn build(b: *std.Build) void {
         exe.linkLibC();
         exe.addIncludePath(b.path("src/protocol"));
         exe.linkSystemLibrary2(wlroots_pkg, .{ .use_pkg_config = .force });
+        exe.linkSystemLibrary2("freetype2", .{ .use_pkg_config = .force });
+        exe.linkSystemLibrary2("fontconfig", .{ .use_pkg_config = .force });
         exe.linkSystemLibrary("wayland-server");
         exe.linkSystemLibrary("xkbcommon");
         exe.addCSourceFile(c_source);

@@ -14,35 +14,35 @@ pub const Gap = struct {
 };
 
 pub const Bindings = struct {
-    overview: []const u8 = "Super+O",
-    cheatsheet: []const u8 = "Super+F1",
-    terminal: []const u8 = "Super+T",
-    terminal_return: []const u8 = "Super+Return",
-    file_manager: []const u8 = "Super+E",
-    file_manager_alt: []const u8 = "Super+F",
-    browser: []const u8 = "Super+B",
-    launcher: []const u8 = "Super+Space",
-    editor: []const u8 = "Super+Shift+E",
-    close_window: []const u8 = "Super+Q",
-    quit: []const u8 = "Super+Shift+Q",
-    focus_left: []const u8 = "Super+Left",
-    focus_right: []const u8 = "Super+Right",
-    move_left: []const u8 = "Super+Shift+Left",
-    move_right: []const u8 = "Super+Shift+Right",
-    focus_next: []const u8 = "Super+Tab",
-    resize_width_increase: []const u8 = "Super+Equals",
-    resize_width_decrease: []const u8 = "Super+Minus",
-    resize_height_increase: []const u8 = "Super+Shift+Equals",
-    resize_height_decrease: []const u8 = "Super+Shift+Minus",
-    workspace_1: []const u8 = "Super+1",
-    workspace_2: []const u8 = "Super+2",
-    workspace_3: []const u8 = "Super+3",
-    workspace_4: []const u8 = "Super+4",
-    workspace_5: []const u8 = "Super+5",
-    workspace_6: []const u8 = "Super+6",
-    workspace_7: []const u8 = "Super+7",
-    workspace_8: []const u8 = "Super+8",
-    workspace_9: []const u8 = "Super+9",
+    overview: []const u8 = "MOD+O",
+    cheatsheet: []const u8 = "MOD+F1",
+    terminal: []const u8 = "MOD+T",
+    terminal_return: []const u8 = "MOD+Return",
+    file_manager: []const u8 = "MOD+E",
+    file_manager_alt: []const u8 = "MOD+F",
+    browser: []const u8 = "MOD+B",
+    launcher: []const u8 = "MOD+Space",
+    editor: []const u8 = "MOD+Shift+E",
+    close_window: []const u8 = "MOD+Q",
+    quit: []const u8 = "MOD+Shift+Q",
+    focus_left: []const u8 = "MOD+Left",
+    focus_right: []const u8 = "MOD+Right",
+    move_left: []const u8 = "MOD+Shift+Left",
+    move_right: []const u8 = "MOD+Shift+Right",
+    focus_next: []const u8 = "MOD+Tab",
+    resize_width_increase: []const u8 = "MOD+Equals",
+    resize_width_decrease: []const u8 = "MOD+Minus",
+    resize_height_increase: []const u8 = "MOD+Shift+Equals",
+    resize_height_decrease: []const u8 = "MOD+Shift+Minus",
+    workspace_1: []const u8 = "MOD+1",
+    workspace_2: []const u8 = "MOD+2",
+    workspace_3: []const u8 = "MOD+3",
+    workspace_4: []const u8 = "MOD+4",
+    workspace_5: []const u8 = "MOD+5",
+    workspace_6: []const u8 = "MOD+6",
+    workspace_7: []const u8 = "MOD+7",
+    workspace_8: []const u8 = "MOD+8",
+    workspace_9: []const u8 = "MOD+9",
 };
 
 pub const Config = struct {
@@ -66,6 +66,25 @@ pub const PortalConfig = struct {
     backend: []const u8 = "wlr",
     gtk_fallback: bool = true,
 };
+
+pub fn isNestedBackend(backends: ?[]const u8, has_wayland_display: bool, has_x_display: bool) bool {
+    if (backends) |value| {
+        var iterator = std.mem.tokenizeScalar(u8, value, ',');
+        while (iterator.next()) |backend| {
+            if (std.mem.eql(u8, backend, "wayland") or std.mem.eql(u8, backend, "x11"))
+                return true;
+        }
+        return false;
+    }
+    return has_wayland_display or has_x_display;
+}
+
+pub fn useAlternateModifier(test_mode: ?[]const u8, nested_backend: bool) bool {
+    const value = test_mode orelse return nested_backend;
+    return std.mem.eql(u8, value, "1") or
+        std.ascii.eqlIgnoreCase(value, "true") or
+        std.ascii.eqlIgnoreCase(value, "yes");
+}
 
 fn valueAfter(source: []const u8, key: []const u8) ?[]const u8 {
     var lines = std.mem.splitScalar(u8, source, '\n');
@@ -249,13 +268,13 @@ test "defaults match README" {
     try std.testing.expectEqualStrings("Super", config.mod_key);
     try std.testing.expect(config.show_cheatsheet_on_startup);
     try std.testing.expectEqual(@as(usize, 0), config.autostart.len);
-    try std.testing.expectEqualStrings("Super+O", config.binds.overview);
-    try std.testing.expectEqualStrings("Super+T", config.binds.terminal);
-    try std.testing.expectEqualStrings("Super+E", config.binds.file_manager);
-    try std.testing.expectEqualStrings("Super+Q", config.binds.close_window);
-    try std.testing.expectEqualStrings("Super+Equals", config.binds.resize_width_increase);
-    try std.testing.expectEqualStrings("Super+Shift+Minus", config.binds.resize_height_decrease);
-    try std.testing.expectEqualStrings("Super+9", config.binds.workspace_9);
+    try std.testing.expectEqualStrings("MOD+O", config.binds.overview);
+    try std.testing.expectEqualStrings("MOD+T", config.binds.terminal);
+    try std.testing.expectEqualStrings("MOD+E", config.binds.file_manager);
+    try std.testing.expectEqualStrings("MOD+Q", config.binds.close_window);
+    try std.testing.expectEqualStrings("MOD+Equals", config.binds.resize_width_increase);
+    try std.testing.expectEqualStrings("MOD+Shift+Minus", config.binds.resize_height_decrease);
+    try std.testing.expectEqualStrings("MOD+9", config.binds.workspace_9);
 }
 
 test "config parser reads scalar and binding values" {
@@ -288,4 +307,14 @@ test "config parser reads scalar and binding values" {
     try std.testing.expectEqualStrings("nm-applet --indicator", config.autostart[1]);
     try std.testing.expectEqualStrings("Alt+O", config.binds.overview);
     try std.testing.expectEqualStrings("Alt+Shift+Equals", config.binds.resize_height_increase);
+}
+
+test "nested test mode selects alternate modifier backends" {
+    try std.testing.expect(isNestedBackend("wayland", false, false));
+    try std.testing.expect(isNestedBackend("headless,x11", false, false));
+    try std.testing.expect(isNestedBackend(null, true, false));
+    try std.testing.expect(!isNestedBackend("headless", true, false));
+    try std.testing.expect(useAlternateModifier(null, true));
+    try std.testing.expect(useAlternateModifier("yes", false));
+    try std.testing.expect(!useAlternateModifier("0", true));
 }

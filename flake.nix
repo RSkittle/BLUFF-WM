@@ -22,6 +22,9 @@
               pkgs.wayland
               pkgs.libxkbcommon
               pkgs.libinput
+              pkgs.freetype
+              pkgs.fontconfig
+              pkgs.dejavu_fonts
             ];
             dontConfigure = true;
             buildPhase = "zig build -Doptimize=ReleaseSafe";
@@ -43,6 +46,9 @@
               pkgs.wayland
               pkgs.libxkbcommon
               pkgs.libinput
+              pkgs.freetype
+              pkgs.fontconfig
+              pkgs.dejavu_fonts
             ];
           };
         });

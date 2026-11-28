@@ -47,7 +47,7 @@ BLUFF-WM supports Zig 0.14 through 0.17. The default source build and Nix flake 
 
 ```sh
 zig build
-sudo apt-get install libwlroots-dev libwayland-dev libxkbcommon-dev wayland-protocols
+sudo apt-get install libwlroots-dev libwayland-dev libxkbcommon-dev libfreetype6-dev libfontconfig1-dev fonts-dejavu-core wayland-protocols
 ```
 
 Run:
@@ -70,7 +70,7 @@ For an X11 desktop use:
 WLR_BACKENDS=x11 zig-out/bin/bluff-wm
 ```
 
-This opens BLUFF-WM as a window in the current compositor, so you can test it without replacing your desktop session or taking over a TTY. If starting a nested build with `zig build run`, build first with `zig build`, then run the installed binary as above.
+This opens BLUFF-WM as a window in the current compositor, so you can test it without replacing your desktop session or taking over a TTY. Nested backends automatically use Alt as `MOD` and disable XWayland to avoid colliding with the host display. Press Escape to dismiss the startup cheatsheet; other shortcuts remain active while it is open. Set `BLUFF_TEST_MODE=0` to keep the configured modifier in a nested run. If starting a nested build with `zig build run`, build first with `zig build`, then run the installed binary as above.
 
 On a direct TTY session, use `Ctrl+Alt+F2` through `Ctrl+Alt+F6` to switch virtual terminals. This requires starting BLUFF-WM as a logind/libseat-managed session; a nested compositor intentionally cannot switch the host TTY.
 
@@ -101,28 +101,28 @@ On first start BLUFF-WM creates `cfg.zon`, `apc.zon`, and `portal.zon` in `${XDG
 
 The default keybindings are:
 
-- `Super+O`: open the window overview; use the arrow keys or Tab to select, Enter to focus, and Escape or `Super+O` to exit
-- `Super+F1`: show the in-WM keybind cheatsheet; Escape closes it
-- `Super+E`: Thunar
-- `Super+F`: Thunar (alternate)
-- `Super+T` or `Super+Enter`: Alacritty
-- `Super+B`: Zen Browser
-- `Super+Space`: `rofi -show drun`
-- `Super+Shift+E`: Emacs
-- `Super+Left` / `Super+Right`: focus adjacent window
-- `Super+Tab`: focus the next tiled window
-- `Super+Shift+Left` / `Super+Shift+Right`: reorder the focused window
-- `Super+Equals` / `Super+Minus`: widen or narrow the focused window
-- `Super+Shift+Equals` / `Super+Shift+Minus`: make the focused window taller or shorter
-- `Super+1` through `Super+9`: switch workspace
-- `Super+Q`: close the focused window
-- `Super+Shift+Q`: quit BLUFF-WM
+- `MOD+O`: open the window overview; use the arrow keys or Tab to select, Enter to focus, and Escape or `MOD+O` to exit
+- `MOD+F1`: show the in-WM keybind cheatsheet; Escape closes it
+- `MOD+E`: Thunar
+- `MOD+F`: Thunar (alternate)
+- `MOD+T` or `MOD+Enter`: Alacritty
+- `MOD+B`: Zen Browser
+- `MOD+Space`: `rofi -show drun`
+- `MOD+Shift+E`: Emacs
+- `MOD+Left` / `MOD+Right`: focus adjacent window
+- `MOD+Tab`: focus the next tiled window
+- `MOD+Shift+Left` / `MOD+Shift+Right`: reorder the focused window
+- `MOD+Equals` / `MOD+Minus`: widen or narrow the focused window
+- `MOD+Shift+Equals` / `MOD+Shift+Minus`: make the focused window taller or shorter
+- `MOD+1` through `MOD+9`: switch workspace
+- `MOD+Q`: close the focused window
+- `MOD+Shift+Q`: quit BLUFF-WM
 
 When running directly on a TTY, `Ctrl+Alt+F1` through `Ctrl+Alt+F12` requests a VT switch through wlroots' active session.
 
 Example files are included in `examples/`. Missing files fall back to the README defaults.
 
-The keybindings are configured in `cfg.zon` under `.binds`; the shipped example lists every default binding. `Super` in a binding follows `.mod_key` (which can also be set to `Alt` or `Ctrl`). Set `.focus_follows_pointer` and the outer/inner gaps in the same file to adjust pointer focus and spacing.
+The keybindings are configured in `cfg.zon` under `.binds`; the shipped example lists every default binding. `MOD` in a binding follows `.mod_key` (`"Super"`, `"Alt"`, or `"Ctrl"`). When nested with `WLR_BACKENDS=wayland` or `x11`, `MOD` automatically becomes Alt for easier testing. Set `.focus_follows_pointer` and the outer/inner gaps in the same file to adjust pointer focus and spacing.
 
 The keybind cheatsheet is shown at startup by default. Set `.show_cheatsheet_on_startup = false` to disable it. Run programs when the compositor starts by listing shell commands in `.autostart`, for example `.autostart = .{ "waybar", "nm-applet" }`. The commands are started after the Wayland display is ready and run asynchronously.
 

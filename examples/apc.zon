@@ -1,0 +1,6 @@
+.{
+    .file_manager = "thunar",
+    .browser = "zen-browser",
+    .terminal = "alacritty",
+    .editor = "emacs",
+}

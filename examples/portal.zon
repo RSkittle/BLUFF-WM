@@ -1,0 +1,4 @@
+.{
+    .backend = "wlr",
+    .gtk_fallback = true,
+}

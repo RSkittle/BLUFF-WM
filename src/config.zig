@@ -1,0 +1,72 @@
+const std = @import("std");
+
+pub const Gap = struct {
+    outer: i32 = 8,
+    inner: i32 = 8,
+};
+
+pub const Config = struct {
+    mod_key: []const u8 = "Alt",
+    terminal: []const u8 = "alacritty",
+    gap: Gap = .{},
+    focus_follows_pointer: bool = true,
+};
+
+pub const DefaultApps = struct {
+    file_manager: []const u8 = "thunar",
+    browser: []const u8 = "zen-browser",
+    terminal: []const u8 = "alacritty",
+    editor: []const u8 = "emacs",
+};
+
+pub const PortalConfig = struct {
+    backend: []const u8 = "wlr",
+    gtk_fallback: bool = true,
+};
+
+fn valueAfter(source: []const u8, key: []const u8) ?[]const u8 {
+    var lines = std.mem.splitScalar(u8, source, '\n');
+    while (lines.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, " \t\r");
+        if (!std.mem.startsWith(u8, trimmed, key)) continue;
+        var suffix = std.mem.trimLeft(u8, trimmed[key.len..], " \t:");
+        if (suffix.len > 0 and suffix[0] == '=') suffix = std.mem.trimLeft(u8, suffix[1..], " \t");
+        if (suffix.len == 0) continue;
+        if (suffix[0] == '"' or suffix[0] == '\'') {
+            if (suffix.len >= 2) return suffix[1 .. suffix.len - 1];
+        }
+        if (suffix.len >= 1 and suffix[0] == '.') continue;
+        return suffix;
+    }
+    return null;
+}
+
+pub fn loadConfig(allocator: std.mem.Allocator, path: []const u8) !Config {
+    _ = allocator;
+    var config = Config{};
+    const data = std.fs.cwd().readFileAlloc(std.heap.page_allocator, path, 64 * 1024) catch return config;
+    defer std.heap.page_allocator.free(data);
+    if (valueAfter(data, ".mod_key")) |value| config.mod_key = value;
+    if (valueAfter(data, ".outer_gap")) |value| config.gap.outer = std.fmt.parseInt(i32, value, 10) catch config.gap.outer;
+    if (valueAfter(data, ".inner_gap")) |value| config.gap.inner = std.fmt.parseInt(i32, value, 10) catch config.gap.inner;
+    return config;
+}
+
+pub fn defaultApps(path: []const u8) DefaultApps {
+    var apps = DefaultApps{};
+    const data = std.fs.cwd().readFileAlloc(std.heap.page_allocator, path, 64 * 1024) catch return apps;
+    defer std.heap.page_allocator.free(data);
+    if (valueAfter(data, ".file_manager")) |value| apps.file_manager = value;
+    if (valueAfter(data, ".browser")) |value| apps.browser = value;
+    if (valueAfter(data, ".terminal")) |value| apps.terminal = value;
+    if (valueAfter(data, ".editor")) |value| apps.editor = value;
+    return apps;
+}
+
+test "defaults match README" {
+    const apps = DefaultApps{};
+    try std.testing.expectEqualStrings("thunar", apps.file_manager);
+    try std.testing.expectEqualStrings("zen-browser", apps.browser);
+    try std.testing.expectEqualStrings("alacritty", apps.terminal);
+    try std.testing.expectEqualStrings("emacs", apps.editor);
+}

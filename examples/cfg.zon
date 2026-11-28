@@ -1,0 +1,6 @@
+.{
+    .mod_key = "Alt",
+    .outer_gap = 8,
+    .inner_gap = 8,
+    .focus_follows_pointer = true,
+}

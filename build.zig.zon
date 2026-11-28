@@ -1,0 +1,10 @@
+.{ 
+    .name = .bluff_wm,
+    .fingerprint = 0xdcb773273f3cf185,
+    .version = "0.1.0",
+    .minimum_zig_version = "0.14.0",
+    .dependencies = .{},
+    .paths = .{
+        "",
+    },
+}

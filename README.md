@@ -41,5 +41,55 @@ Configuration is handled in a very easy to use Zig-Object-Notation
 ## Project
 Started by UnknownSkittle, simply because Niri was a good concept, but it was missing something
 
+## Building
+
+BLUFF-WM uses Zig 0.14 or newer and wlroots 0.17 for Linux development.
+
+```sh
+zig build
+sudo apt-get install libwlroots-dev libwayland-dev libxkbcommon-dev wayland-protocols
+```
+
+Run:
+
+```sh
+zig build run
+```
+
+Check the executable and feature configuration without starting a Wayland backend:
+
+```sh
+zig build run -- --check
+```
+
+## Features
+
+Build flags can disable optional functionality:
+
+```sh
+zig build -Dxwayland=false
+zig build -Danimations=false
+zig build -Dblur=false
+zig build -Dtransparency=false
+```
+
+XWayland support is currently tracked as a build feature. Runtime XWayland integration is not yet active.
+
+## Configuration
+
+BLUFF-WM reads ZON files from `~/.config/bluff/`:
+
+- `cfg.zon` - compositor settings
+- `apc.zon` - default applications
+- `portal.zon` - desktop portal preference
+
+Example files are included in `examples/`. Missing files fall back to the README defaults.
+
+## Tests
+
+```sh
+zig build test
+```
+
 ### License
  GNU GENERAL PUBLIC LICENSE Version 2

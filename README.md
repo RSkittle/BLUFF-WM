@@ -120,6 +120,7 @@ The default keybindings are:
 - `MOD+Shift+Q`: quit BLUFF-WM
 
 When running directly on a TTY, `Ctrl+Alt+F1` through `Ctrl+Alt+F12` requests a VT switch through wlroots' active session.
+BLUFF-WM supports the layer-shell protocol used by panels and Wayland launchers such as Rofi.
 
 Example files are included in `examples/`. Missing files fall back to the README defaults.
 

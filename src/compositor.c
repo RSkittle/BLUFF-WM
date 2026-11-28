@@ -27,6 +27,7 @@
 #include <wlr/types/wlr_cursor.h>
 #include <wlr/types/wlr_xcursor_manager.h>
 #include <wlr/types/wlr_keyboard.h>
+#include <wlr/types/wlr_layer_shell_v1.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_pointer.h>
@@ -46,12 +47,18 @@ struct server {
 	struct wlr_compositor *compositor;
 	struct wlr_scene *scene;
 	struct wlr_scene_tree *ui_scene;
+	struct wlr_scene_tree *background_layer;
+	struct wlr_scene_tree *bottom_layer;
+	struct wlr_scene_tree *window_layer;
+	struct wlr_scene_tree *top_layer;
+	struct wlr_scene_tree *overlay_layer;
 	struct wlr_output_layout *output_layout;
 	struct wlr_scene_output_layout *scene_layout;
 	struct wlr_seat *seat;
 	struct wlr_cursor *cursor;
 	struct wlr_xcursor_manager *cursor_manager;
 	struct wlr_xdg_shell *xdg_shell;
+	struct wlr_layer_shell_v1 *layer_shell;
 #if BLUFF_FEATURE_XWAYLAND
 	struct wlr_xwayland *xwayland;
 	struct wl_listener new_xwayland_surface;
@@ -59,6 +66,7 @@ struct server {
 	struct wl_list toplevels;
 	struct wl_listener new_output;
 	struct wl_listener new_xdg_surface;
+	struct wl_listener new_layer_surface;
 	struct wl_listener new_input;
 	struct wl_listener cursor_motion;
 	struct wl_listener cursor_motion_absolute;
@@ -101,6 +109,13 @@ struct toplevel {
 struct keyboard_listener {
 	struct wl_listener listener;
 	struct wlr_keyboard *keyboard;
+};
+
+struct layer_surface_listener {
+	struct wlr_layer_surface_v1 *layer_surface;
+	struct wl_listener map;
+	struct wl_listener unmap;
+	struct wl_listener destroy;
 };
 
 static struct server *g_server;
@@ -248,6 +263,15 @@ static void spawn_command(const char *command) {
 	pid_t pid = fork();
 	if (pid == 0) {
 		signal(SIGCHLD, SIG_DFL);
+		const char *nested_mode = getenv("BLUFF_NESTED_MODE");
+		if (nested_mode && strcmp(nested_mode, "1") == 0) {
+			if (unsetenv("DISPLAY") != 0 ||
+					setenv("GDK_BACKEND", "wayland", 1) != 0) {
+				fprintf(stderr, "BLUFF-WM: could not configure nested app environment: %s\n",
+					strerror(errno));
+				_exit(126);
+			}
+		}
 		execl("/bin/sh", "sh", "-c", command, (char *)NULL);
 		_exit(127);
 	}
@@ -646,7 +670,7 @@ static void refresh_ui_scene(void) {
 				"ARROWS OR TAB SELECT  ENTER FOCUS  ESC EXIT",
 			13, 0xFFFFFFFF);
 	}
-	g_server->ui_scene = wlr_scene_tree_create(&g_server->scene->tree);
+	g_server->ui_scene = wlr_scene_tree_create(g_server->overlay_layer);
 	if (!g_server->ui_scene) {
 		fprintf(stderr, "BLUFF-WM: failed to create window overlay scene\n");
 		wlr_buffer_drop(&buffer->base);
@@ -751,6 +775,105 @@ static void focus_toplevel(struct toplevel *t) {
 	}
 }
 
+static struct toplevel *topmost_toplevel(void) {
+	struct toplevel *t;
+	wl_list_for_each(t, &g_server->toplevels, link) {
+		if (t->mapped && t->workspace == g_server->active_workspace) return t;
+	}
+	return NULL;
+}
+
+static void layer_surface_map(struct wl_listener *listener, void *data) {
+	struct layer_surface_listener *layer =
+		wl_container_of(listener, layer, map);
+	(void)data;
+	if (layer->layer_surface->current.keyboard_interactive !=
+			ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE) {
+		struct wlr_keyboard *keyboard = g_server->keyboard;
+		wlr_seat_keyboard_notify_enter(g_server->seat,
+			layer->layer_surface->surface,
+			keyboard ? keyboard->keycodes : NULL,
+			keyboard ? keyboard->num_keycodes : 0,
+			keyboard ? &keyboard->modifiers : NULL);
+	}
+}
+
+static void layer_surface_unmap(struct wl_listener *listener, void *data) {
+	struct layer_surface_listener *layer =
+		wl_container_of(listener, layer, unmap);
+	(void)data;
+	if (g_server->seat->keyboard_state.focused_surface ==
+			layer->layer_surface->surface)
+		focus_toplevel(topmost_toplevel());
+}
+
+static void layer_surface_destroy(struct wl_listener *listener, void *data) {
+	struct layer_surface_listener *layer =
+		wl_container_of(listener, layer, destroy);
+	(void)data;
+	wl_list_remove(&layer->map.link);
+	wl_list_remove(&layer->unmap.link);
+	wl_list_remove(&layer->destroy.link);
+	free(layer);
+}
+
+static void handle_new_layer_surface(struct wl_listener *listener, void *data) {
+	(void)listener;
+	struct wlr_layer_surface_v1 *layer_surface = data;
+	if (!layer_surface->output) layer_surface->output = first_output();
+	if (!layer_surface->output) {
+		fprintf(stderr, "BLUFF-WM: no output available for layer surface\n");
+		wlr_layer_surface_v1_destroy(layer_surface);
+		return;
+	}
+
+	struct wlr_scene_tree *parent;
+	switch (layer_surface->pending.layer) {
+	case ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND:
+		parent = g_server->background_layer;
+		break;
+	case ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM:
+		parent = g_server->bottom_layer;
+		break;
+	case ZWLR_LAYER_SHELL_V1_LAYER_TOP:
+		parent = g_server->top_layer;
+		break;
+	case ZWLR_LAYER_SHELL_V1_LAYER_OVERLAY:
+		parent = g_server->overlay_layer;
+		break;
+	default:
+		fprintf(stderr, "BLUFF-WM: invalid layer surface layer\n");
+		wlr_layer_surface_v1_destroy(layer_surface);
+		return;
+	}
+	struct wlr_scene_layer_surface_v1 *scene_layer =
+		wlr_scene_layer_surface_v1_create(parent, layer_surface);
+	if (!scene_layer) {
+		fprintf(stderr, "BLUFF-WM: failed to create layer surface scene\n");
+		wlr_layer_surface_v1_destroy(layer_surface);
+		return;
+	}
+	struct wlr_box full_area;
+	wlr_output_layout_get_box(g_server->output_layout,
+		layer_surface->output, &full_area);
+	struct wlr_box usable_area = full_area;
+	wlr_scene_layer_surface_v1_configure(scene_layer, &full_area, &usable_area);
+
+	struct layer_surface_listener *layer = calloc(1, sizeof(*layer));
+	if (!layer) {
+		fprintf(stderr, "BLUFF-WM: failed to track layer surface\n");
+		wlr_layer_surface_v1_destroy(layer_surface);
+		return;
+	}
+	layer->layer_surface = layer_surface;
+	layer->map.notify = layer_surface_map;
+	wl_signal_add(&layer_surface->surface->events.map, &layer->map);
+	layer->unmap.notify = layer_surface_unmap;
+	wl_signal_add(&layer_surface->surface->events.unmap, &layer->unmap);
+	layer->destroy.notify = layer_surface_destroy;
+	wl_signal_add(&layer_surface->events.destroy, &layer->destroy);
+}
+
 static void toplevel_map(struct wl_listener *listener, void *data) {
 	struct toplevel *t = wl_container_of(listener, t, map);
 	if (t->mapped) return;
@@ -811,7 +934,7 @@ static void handle_new_xdg_surface(struct wl_listener *listener, void *data) {
 	if (!t) return;
 	t->server = g_server;
 	t->xdg = xdg->toplevel;
-	t->scene = wlr_scene_xdg_surface_create(&g_server->scene->tree, xdg);
+	t->scene = wlr_scene_xdg_surface_create(g_server->window_layer, xdg);
 	t->workspace = g_server->active_workspace;
 	wl_list_init(&t->link);
 	t->map.notify = toplevel_map;
@@ -1382,7 +1505,7 @@ struct xwayland_view {
 static void xwayland_associate(struct wl_listener *listener, void *data) {
 	struct xwayland_view *view = wl_container_of(listener, view, associate);
 	(void)data;
-	view->scene = wlr_scene_surface_create(&g_server->scene->tree,
+	view->scene = wlr_scene_surface_create(g_server->window_layer,
 		view->surface->surface);
 	if (!view->scene) return;
 	wlr_scene_node_set_position(&view->scene->buffer->node, view->surface->x, view->surface->y);
@@ -1461,6 +1584,18 @@ int bluff_compositor_run(void) {
 	g_server->allocator = wlr_allocator_autocreate(g_server->backend, g_server->renderer);
 	g_server->compositor = wlr_compositor_create(g_server->display, 6, g_server->renderer);
 	g_server->scene = wlr_scene_create();
+	if (!g_server->scene) return 5;
+	g_server->background_layer = wlr_scene_tree_create(&g_server->scene->tree);
+	g_server->bottom_layer = wlr_scene_tree_create(&g_server->scene->tree);
+	g_server->window_layer = wlr_scene_tree_create(&g_server->scene->tree);
+	g_server->top_layer = wlr_scene_tree_create(&g_server->scene->tree);
+	g_server->overlay_layer = wlr_scene_tree_create(&g_server->scene->tree);
+	if (!g_server->background_layer || !g_server->bottom_layer ||
+			!g_server->window_layer || !g_server->top_layer ||
+			!g_server->overlay_layer) {
+		fprintf(stderr, "BLUFF-WM: failed to create scene layers\n");
+		return 5;
+	}
 	g_server->output_layout = wlr_output_layout_create(
 #if BLUFF_WLROOTS_020
 		g_server->display
@@ -1474,10 +1609,18 @@ int bluff_compositor_run(void) {
 	wlr_xcursor_manager_load(g_server->cursor_manager, 1);
 
 	g_server->xdg_shell = wlr_xdg_shell_create(g_server->display, 6);
+	g_server->layer_shell = wlr_layer_shell_v1_create(g_server->display, 4);
+	if (!g_server->xdg_shell || !g_server->layer_shell) {
+		fprintf(stderr, "BLUFF-WM: failed to initialize Wayland shell protocols\n");
+		return 5;
+	}
 	g_server->new_output.notify = handle_new_output;
 	wl_signal_add(&g_server->backend->events.new_output, &g_server->new_output);
 	g_server->new_xdg_surface.notify = handle_new_xdg_surface;
 	wl_signal_add(&g_server->xdg_shell->events.new_surface, &g_server->new_xdg_surface);
+	g_server->new_layer_surface.notify = handle_new_layer_surface;
+	wl_signal_add(&g_server->layer_shell->events.new_surface,
+		&g_server->new_layer_surface);
 	g_server->new_input.notify = handle_new_input;
 	wl_signal_add(&g_server->backend->events.new_input, &g_server->new_input);
 	g_server->cursor_motion.notify = cursor_motion;

@@ -67,6 +67,7 @@ struct server {
 	struct wl_listener cursor_frame;
 	struct wl_listener request_cursor;
 	struct wlr_keyboard *keyboard;
+	uint32_t seat_capabilities;
 	int active_workspace;
 	int outer_gap;
 	int inner_gap;
@@ -246,6 +247,7 @@ static void spawn_command(const char *command) {
 	if (!command || !command[0]) return;
 	pid_t pid = fork();
 	if (pid == 0) {
+		signal(SIGCHLD, SIG_DFL);
 		execl("/bin/sh", "sh", "-c", command, (char *)NULL);
 		_exit(127);
 	}
@@ -1325,7 +1327,6 @@ static void seat_request_cursor(struct wl_listener *listener, void *data) {
 static void handle_new_input(struct wl_listener *listener, void *data) {
 	(void)listener;
 	struct wlr_input_device *device = data;
-	uint32_t capabilities = 0;
 	if (device->type == WLR_INPUT_DEVICE_KEYBOARD) {
 		struct wlr_keyboard *keyboard = wlr_keyboard_from_input_device(device);
 		struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
@@ -1349,7 +1350,7 @@ static void handle_new_input(struct wl_listener *listener, void *data) {
 			mod_listener->listener.notify = keyboard_modifiers;
 			wl_signal_add(&keyboard->events.modifiers, &mod_listener->listener);
 		}
-		capabilities |= WL_SEAT_CAPABILITY_KEYBOARD;
+		g_server->seat_capabilities |= WL_SEAT_CAPABILITY_KEYBOARD;
 	}
 	if (device->type == WLR_INPUT_DEVICE_POINTER) {
 		wlr_cursor_attach_input_device(g_server->cursor, device);
@@ -1364,9 +1365,9 @@ static void handle_new_input(struct wl_listener *listener, void *data) {
 		if (button) { button->notify = cursor_button; wl_signal_add(&pointer->events.button, button); }
 		if (axis) { axis->notify = cursor_axis; wl_signal_add(&pointer->events.axis, axis); }
 		if (frame) { frame->notify = cursor_frame; wl_signal_add(&pointer->events.frame, frame); }
-		capabilities |= WL_SEAT_CAPABILITY_POINTER;
+		g_server->seat_capabilities |= WL_SEAT_CAPABILITY_POINTER;
 	}
-	wlr_seat_set_capabilities(g_server->seat, capabilities);
+	wlr_seat_set_capabilities(g_server->seat, g_server->seat_capabilities);
 }
 
 #if BLUFF_FEATURE_XWAYLAND

@@ -1,4 +1,5 @@
 const std = @import("std");
+const builtin = @import("builtin");
 
 pub fn build(b: *std.Build) void {
     const target = b.standardTargetOptions(.{});
@@ -9,12 +10,22 @@ pub fn build(b: *std.Build) void {
     const blur = b.option(bool, "blur", "Enable blur effects") orelse true;
     const transparency = b.option(bool, "transparency", "Enable transparency") orelse true;
 
-    const exe = b.addExecutable(.{
-        .name = "bluff-wm",
-        .root_source_file = b.path("src/main.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
+    const exe = if (builtin.zig_version.minor >= 15)
+        b.addExecutable(.{
+            .name = "bluff-wm",
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/main.zig"),
+                .target = target,
+                .optimize = optimize,
+            }),
+        })
+    else
+        b.addExecutable(.{
+            .name = "bluff-wm",
+            .root_source_file = b.path("src/main.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
     exe.linkLibC();
     exe.addIncludePath(b.path("src/protocol"));
     exe.linkSystemLibrary("wlroots");
@@ -43,11 +54,20 @@ pub fn build(b: *std.Build) void {
     if (b.args) |args| run.addArgs(args);
     b.step("run", "Run BLUFF-WM").dependOn(&run.step);
 
-    const unit_tests = b.addTest(.{
-        .root_source_file = b.path("src/root.zig"),
-        .target = target,
-        .optimize = optimize,
-    });
+    const unit_tests = if (builtin.zig_version.minor >= 15)
+        b.addTest(.{
+            .root_module = b.createModule(.{
+                .root_source_file = b.path("src/root.zig"),
+                .target = target,
+                .optimize = optimize,
+            }),
+        })
+    else
+        b.addTest(.{
+            .root_source_file = b.path("src/root.zig"),
+            .target = target,
+            .optimize = optimize,
+        });
     const run_tests = b.addRunArtifact(unit_tests);
     b.step("test", "Run unit tests").dependOn(&run_tests.step);
 }

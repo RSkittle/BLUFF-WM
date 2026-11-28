@@ -19,7 +19,7 @@ pub fn main() !void {
     }
 
     if (show_help) {
-        try std.io.getStdOut().writer().print(
+        std.debug.print(
             "BLUFF-WM 0.1.0\nUsage: bluff-wm [--check]\n\nFeatures:\n  xwayland={}\n  animations={}\n  blur={}\n  transparency={}\n",
             .{ features.xwayland, features.animations, features.blur, features.transparency },
         );
@@ -45,7 +45,7 @@ pub fn main() !void {
     _ = portal;
 
     if (check) {
-        try std.io.getStdOut().writer().writeAll("BLUFF-WM configuration and compositor modules are ready.\n");
+        std.debug.print("BLUFF-WM configuration and compositor modules are ready.\n", .{});
         return;
     }
 

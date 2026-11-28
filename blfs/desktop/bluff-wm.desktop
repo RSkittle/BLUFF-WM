@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=BLUFF-WM
+Comment=Scrolling tiling Wayland window manager
+Exec=bluff-wm
+Type=WaylandSession
+DesktopNames=BLUFF-WM

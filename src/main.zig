@@ -34,16 +34,21 @@ pub fn main() !void {
     defer allocator.free(cfg_path);
     const apps_path = try std.fmt.allocPrint(allocator, "{s}/apc.zon", .{config_dir});
     defer allocator.free(apps_path);
+    const portal_path = try std.fmt.allocPrint(allocator, "{s}/portal.zon", .{config_dir});
+    defer allocator.free(portal_path);
 
     const cfg = try config.loadConfig(allocator, cfg_path);
     _ = cfg;
-    const apps = config.defaultApps(apps_path);
+    const apps = config.defaultApps(allocator, apps_path);
     _ = apps;
+    const portal = config.portalConfig(allocator, portal_path);
+    _ = portal;
 
     if (check) {
         try std.io.getStdOut().writer().writeAll("BLUFF-WM configuration and compositor modules are ready.\n");
         return;
     }
 
-    try compositor.run();
+    const result = compositor.run();
+    if (result != 0) return error.CompositorFailed;
 }

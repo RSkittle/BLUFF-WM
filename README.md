@@ -91,5 +91,71 @@ Example files are included in `examples/`. Missing files fall back to the README
 zig build test
 ```
 
+## Installation
+
+### Recommended curl installer
+
+Downloads the HTTPS repository, uses the pinned Zig 0.14.1 release when necessary, creates a ReleaseSafe build, and installs the binary and desktop session entry:
+
+```sh
+curl -fL https://raw.githubusercontent.com/RSkittle/BLUFF-WM/main/install.sh -o /tmp/install-bluff-wm.sh
+sh /tmp/install-bluff-wm.sh
+```
+
+Set `PREFIX=$HOME/.local` to install without system privileges:
+
+```sh
+PREFIX=$HOME/.local sh /tmp/install-bluff-wm.sh
+```
+
+### Arch Linux
+
+Build and install from the included `PKGBUILD`:
+
+```sh
+mkdir -p build/bluff-wm
+cp PKGBUILD build/bluff-wm/
+cd build/bluff-wm
+makepkg -si
+```
+
+An AUR package is also suitable for publishing this `PKGBUILD`.
+
+### Nix
+
+Run directly:
+
+```sh
+nix run github:RSkittle/BLUFF-WM
+```
+
+Or enter the development shell:
+
+```sh
+nix develop
+zig build
+```
+
+## Keybindings
+
+- `Alt+Enter` or `Alt+T`: launch Alacritty
+- `Alt+B`: launch Zen Browser
+- `Alt+F`: launch Thunar
+- `Alt+E`: launch Emacs
+- `Alt+Left` / `Alt+Right`: focus adjacent tiled window
+- `Alt+Shift+Left` / `Alt+Shift+Right`: reorder the focused window
+- `Alt+1` through `Alt+9`: switch workspace
+- `Alt+Q`: close the focused window
+- `Alt+Shift+Q`: terminate BLUFF-WM
+
+## Runtime memory
+
+The default feature set targets approximately 32 MiB RSS. Feature build flags and debug builds can increase memory use. For a release build:
+
+```sh
+zig build -Doptimize=ReleaseSafe
+zig build -Doptimize=ReleaseSafe -Dxwayland=false -Danimations=false -Dblur=false -Dtransparency=false
+```
+
 ### License
  GNU GENERAL PUBLIC LICENSE Version 2

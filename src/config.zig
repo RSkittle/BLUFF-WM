@@ -33,7 +33,10 @@ fn valueAfter(source: []const u8, key: []const u8) ?[]const u8 {
         if (suffix.len > 0 and suffix[0] == '=') suffix = std.mem.trimLeft(u8, suffix[1..], " \t");
         if (suffix.len == 0) continue;
         if (suffix[0] == '"' or suffix[0] == '\'') {
-            if (suffix.len >= 2) return suffix[1 .. suffix.len - 1];
+            const quote = suffix[0];
+            var end: usize = 1;
+            while (end < suffix.len and suffix[end] != quote) : (end += 1) {}
+            if (end > 1) return suffix[1..end];
         }
         if (suffix.len >= 1 and suffix[0] == '.') continue;
         return suffix;
@@ -42,25 +45,34 @@ fn valueAfter(source: []const u8, key: []const u8) ?[]const u8 {
 }
 
 pub fn loadConfig(allocator: std.mem.Allocator, path: []const u8) !Config {
-    _ = allocator;
     var config = Config{};
     const data = std.fs.cwd().readFileAlloc(std.heap.page_allocator, path, 64 * 1024) catch return config;
     defer std.heap.page_allocator.free(data);
-    if (valueAfter(data, ".mod_key")) |value| config.mod_key = value;
+    if (valueAfter(data, ".mod_key")) |value| config.mod_key = try allocator.dupe(u8, value);
     if (valueAfter(data, ".outer_gap")) |value| config.gap.outer = std.fmt.parseInt(i32, value, 10) catch config.gap.outer;
     if (valueAfter(data, ".inner_gap")) |value| config.gap.inner = std.fmt.parseInt(i32, value, 10) catch config.gap.inner;
     return config;
 }
 
-pub fn defaultApps(path: []const u8) DefaultApps {
+pub fn defaultApps(allocator: std.mem.Allocator, path: []const u8) DefaultApps {
     var apps = DefaultApps{};
     const data = std.fs.cwd().readFileAlloc(std.heap.page_allocator, path, 64 * 1024) catch return apps;
     defer std.heap.page_allocator.free(data);
-    if (valueAfter(data, ".file_manager")) |value| apps.file_manager = value;
-    if (valueAfter(data, ".browser")) |value| apps.browser = value;
-    if (valueAfter(data, ".terminal")) |value| apps.terminal = value;
-    if (valueAfter(data, ".editor")) |value| apps.editor = value;
+    if (valueAfter(data, ".file_manager")) |value| apps.file_manager = allocator.dupe(u8, value) catch apps.file_manager;
+    if (valueAfter(data, ".browser")) |value| apps.browser = allocator.dupe(u8, value) catch apps.browser;
+    if (valueAfter(data, ".terminal")) |value| apps.terminal = allocator.dupe(u8, value) catch apps.terminal;
+    if (valueAfter(data, ".editor")) |value| apps.editor = allocator.dupe(u8, value) catch apps.editor;
     return apps;
+}
+
+pub fn portalConfig(allocator: std.mem.Allocator, path: []const u8) PortalConfig {
+    var portal = PortalConfig{};
+    const data = std.fs.cwd().readFileAlloc(std.heap.page_allocator, path, 64 * 1024) catch return portal;
+    defer std.heap.page_allocator.free(data);
+    if (valueAfter(data, ".backend")) |value| portal.backend = allocator.dupe(u8, value) catch portal.backend;
+    if (valueAfter(data, ".gtk_fallback")) |value|
+        portal.gtk_fallback = std.mem.eql(u8, value, "true");
+    return portal;
 }
 
 test "defaults match README" {

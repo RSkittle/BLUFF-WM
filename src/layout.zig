@@ -37,6 +37,12 @@ pub const Layout = struct {
         if (self.count == 0) return 0;
         return if (current == 0) self.count - 1 else current - 1;
     }
+
+    pub fn moveIndex(self: Layout, current: usize, direction: i32) usize {
+        if (self.count == 0) return 0;
+        if (direction < 0) return self.previous(current);
+        return self.next(current);
+    }
 };
 
 test "layout cycles focus" {

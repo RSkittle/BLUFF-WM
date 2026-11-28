@@ -1,5 +1,13 @@
 const std = @import("std");
 
+const CFile = opaque {};
+
+extern "c" fn fopen(path: [*:0]const u8, mode: [*:0]const u8) ?*CFile;
+extern "c" fn fread(buffer: [*]u8, size: usize, count: usize, file: *CFile) usize;
+extern "c" fn fgetc(file: *CFile) c_int;
+extern "c" fn ferror(file: *CFile) c_int;
+extern "c" fn fclose(file: *CFile) c_int;
+
 pub const Gap = struct {
     outer: i32 = 8,
     inner: i32 = 8,
@@ -29,8 +37,8 @@ fn valueAfter(source: []const u8, key: []const u8) ?[]const u8 {
     while (lines.next()) |line| {
         const trimmed = std.mem.trim(u8, line, " \t\r");
         if (!std.mem.startsWith(u8, trimmed, key)) continue;
-        var suffix = std.mem.trimLeft(u8, trimmed[key.len..], " \t:");
-        if (suffix.len > 0 and suffix[0] == '=') suffix = std.mem.trimLeft(u8, suffix[1..], " \t");
+        var suffix = trimLeading(trimmed[key.len..], " \t:");
+        if (suffix.len > 0 and suffix[0] == '=') suffix = trimLeading(suffix[1..], " \t");
         if (suffix.len == 0) continue;
         if (suffix[0] == '"' or suffix[0] == '\'') {
             const quote = suffix[0];
@@ -44,9 +52,43 @@ fn valueAfter(source: []const u8, key: []const u8) ?[]const u8 {
     return null;
 }
 
+fn trimLeading(value: []const u8, characters: []const u8) []const u8 {
+    var start: usize = 0;
+    while (start < value.len) {
+        var matched = false;
+        for (characters) |character| {
+            if (value[start] == character) {
+                matched = true;
+                break;
+            }
+        }
+        if (!matched) break;
+        start += 1;
+    }
+    return value[start..];
+}
+
+fn readFileAlloc(allocator: std.mem.Allocator, path: []const u8, limit: usize) ?[]u8 {
+    const path_z = allocator.dupeZ(u8, path) catch return null;
+    defer allocator.free(path_z);
+    const file = fopen(path_z, "rb") orelse return null;
+    defer _ = fclose(file);
+
+    const buffer = allocator.alloc(u8, limit) catch return null;
+    const length = fread(buffer.ptr, 1, limit, file);
+    if (ferror(file) != 0 or fgetc(file) != -1) {
+        allocator.free(buffer);
+        return null;
+    }
+    return allocator.realloc(buffer, length) catch {
+        allocator.free(buffer);
+        return null;
+    };
+}
+
 pub fn loadConfig(allocator: std.mem.Allocator, path: []const u8) !Config {
     var config = Config{};
-    const data = std.fs.cwd().readFileAlloc(std.heap.page_allocator, path, 64 * 1024) catch return config;
+    const data = readFileAlloc(std.heap.page_allocator, path, 64 * 1024) orelse return config;
     defer std.heap.page_allocator.free(data);
     if (valueAfter(data, ".mod_key")) |value| config.mod_key = try allocator.dupe(u8, value);
     if (valueAfter(data, ".outer_gap")) |value| config.gap.outer = std.fmt.parseInt(i32, value, 10) catch config.gap.outer;
@@ -56,7 +98,7 @@ pub fn loadConfig(allocator: std.mem.Allocator, path: []const u8) !Config {
 
 pub fn defaultApps(allocator: std.mem.Allocator, path: []const u8) DefaultApps {
     var apps = DefaultApps{};
-    const data = std.fs.cwd().readFileAlloc(std.heap.page_allocator, path, 64 * 1024) catch return apps;
+    const data = readFileAlloc(std.heap.page_allocator, path, 64 * 1024) orelse return apps;
     defer std.heap.page_allocator.free(data);
     if (valueAfter(data, ".file_manager")) |value| apps.file_manager = allocator.dupe(u8, value) catch apps.file_manager;
     if (valueAfter(data, ".browser")) |value| apps.browser = allocator.dupe(u8, value) catch apps.browser;
@@ -67,7 +109,7 @@ pub fn defaultApps(allocator: std.mem.Allocator, path: []const u8) DefaultApps {
 
 pub fn portalConfig(allocator: std.mem.Allocator, path: []const u8) PortalConfig {
     var portal = PortalConfig{};
-    const data = std.fs.cwd().readFileAlloc(std.heap.page_allocator, path, 64 * 1024) catch return portal;
+    const data = readFileAlloc(std.heap.page_allocator, path, 64 * 1024) orelse return portal;
     defer std.heap.page_allocator.free(data);
     if (valueAfter(data, ".backend")) |value| portal.backend = allocator.dupe(u8, value) catch portal.backend;
     if (valueAfter(data, ".gtk_fallback")) |value|

@@ -9,6 +9,8 @@ pub fn build(b: *std.Build) void {
     const animations = b.option(bool, "animations", "Enable window animations") orelse true;
     const blur = b.option(bool, "blur", "Enable blur effects") orelse true;
     const transparency = b.option(bool, "transparency", "Enable transparency") orelse true;
+    const check = b.option(bool, "check", "Validate configuration without starting the compositor") orelse false;
+    const help = b.option(bool, "help", "Print build feature settings") orelse false;
 
     const exe = if (builtin.zig_version.minor >= 15)
         b.addExecutable(.{
@@ -55,13 +57,14 @@ pub fn build(b: *std.Build) void {
     options.addOption(bool, "animations", animations);
     options.addOption(bool, "blur", blur);
     options.addOption(bool, "transparency", transparency);
+    options.addOption(bool, "check", check);
+    options.addOption(bool, "help", help);
     exe.root_module.addImport("features", options.createModule());
 
     b.installArtifact(exe);
 
     const run = b.addRunArtifact(exe);
     run.step.dependOn(b.getInstallStep());
-    if (b.args) |args| run.addArgs(args);
     b.step("run", "Run BLUFF-WM").dependOn(&run.step);
 
     const unit_tests = if (builtin.zig_version.minor >= 15)
@@ -78,6 +81,11 @@ pub fn build(b: *std.Build) void {
             .target = target,
             .optimize = optimize,
         });
+    if (builtin.zig_version.minor >= 15) {
+        unit_tests.root_module.link_libc = true;
+    } else {
+        unit_tests.linkLibC();
+    }
     const run_tests = b.addRunArtifact(unit_tests);
     b.step("test", "Run unit tests").dependOn(&run_tests.step);
 }

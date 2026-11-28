@@ -3,31 +3,21 @@ const config = @import("config.zig");
 const features = @import("features");
 const compositor = @import("compositor.zig");
 
+extern "c" fn getenv(name: [*:0]const u8) ?[*:0]const u8;
+
 pub fn main() !void {
-    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
-    defer _ = gpa.deinit();
-    const allocator = gpa.allocator();
+    const allocator = std.heap.page_allocator;
 
-    var args = try std.process.argsWithAllocator(allocator);
-    defer args.deinit();
-    _ = args.next();
-    var show_help = false;
-    var check = false;
-    while (args.next()) |arg| {
-        if (std.mem.eql(u8, arg, "--help") or std.mem.eql(u8, arg, "-h")) show_help = true;
-        if (std.mem.eql(u8, arg, "--check")) check = true;
-    }
-
-    if (show_help) {
+    if (features.help) {
         std.debug.print(
-            "BLUFF-WM 0.1.0\nUsage: bluff-wm [--check]\n\nFeatures:\n  xwayland={}\n  animations={}\n  blur={}\n  transparency={}\n",
+            "BLUFF-WM 0.1.0\nUsage: zig build run [build options]\n\nFeatures:\n  xwayland={}\n  animations={}\n  blur={}\n  transparency={}",
             .{ features.xwayland, features.animations, features.blur, features.transparency },
         );
         return;
     }
 
-    const home = std.process.getEnvVarOwned(allocator, "HOME") catch ".";
-    defer if (!std.mem.eql(u8, home, ".")) allocator.free(home);
+    const home_ptr = getenv("HOME");
+    const home = if (home_ptr) |value| std.mem.span(value) else ".";
     const config_dir = try std.fmt.allocPrint(allocator, "{s}/.config/bluff", .{home});
     defer allocator.free(config_dir);
     const cfg_path = try std.fmt.allocPrint(allocator, "{s}/cfg.zon", .{config_dir});
@@ -44,7 +34,7 @@ pub fn main() !void {
     const portal = config.portalConfig(allocator, portal_path);
     _ = portal;
 
-    if (check) {
+    if (features.check) {
         std.debug.print("BLUFF-WM configuration and compositor modules are ready.\n", .{});
         return;
     }

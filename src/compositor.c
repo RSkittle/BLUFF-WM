@@ -259,6 +259,10 @@ static void output_frame(struct wl_listener *listener, void *data) {
 static void handle_new_output(struct wl_listener *listener, void *data) {
 	(void)listener;
 	struct wlr_output *output = data;
+	if (!wlr_output_init_render(output, g_server->allocator, g_server->renderer)) {
+		fprintf(stderr, "BLUFF-WM: failed to initialize renderer for output %s\n", output->name);
+		return;
+	}
 	struct wlr_output_state state;
 	wlr_output_state_init(&state);
 	wlr_output_state_set_enabled(&state, true);
@@ -271,6 +275,8 @@ static void handle_new_output(struct wl_listener *listener, void *data) {
 	struct wlr_scene_output *scene_output = wlr_scene_output_create(g_server->scene, output);
 	struct wlr_output_layout_output *lo = wlr_output_layout_get(g_server->output_layout, output);
 	wlr_scene_output_layout_add_output(g_server->scene_layout, lo, scene_output);
+	wlr_xcursor_manager_load(g_server->cursor_manager, output->scale);
+	wlr_cursor_set_xcursor(g_server->cursor, g_server->cursor_manager, "default");
 	struct wl_listener *frame = calloc(1, sizeof(*frame));
 	if (frame) {
 		frame->notify = output_frame;

@@ -1,18 +1,18 @@
 pkgname=bluff-wm
 pkgver=0.1.0
-pkgrel=1
+pkgrel=2
 pkgdesc="A lightweight scrolling tiling Wayland window manager"
 arch=('x86_64')
 url="https://github.com/RSkittle/BLUFF-WM"
 license=('GPL2')
-depends=('wlroots' 'wayland' 'libxkbcommon' 'libinput')
-makedepends=('zig' 'wayland-protocols')
+depends=('wlroots0.20' 'wayland' 'libxkbcommon' 'libinput')
+makedepends=('zig' 'wayland-protocols' 'pkgconf')
 source=("git+https://github.com/RSkittle/BLUFF-WM.git")
 sha256sums=('SKIP')
 
 build() {
   cd "$srcdir/BLUFF-WM"
-  zig build -Doptimize=ReleaseSafe
+  zig build -Doptimize=ReleaseSafe -Dwlroots-pkg=wlroots-0.20
 }
 
 package() {

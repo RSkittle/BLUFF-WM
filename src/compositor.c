@@ -259,7 +259,6 @@ static void output_frame(struct wl_listener *listener, void *data) {
 static void handle_new_output(struct wl_listener *listener, void *data) {
 	(void)listener;
 	struct wlr_output *output = data;
-	wlr_output_enable(output, true);
 	struct wlr_output_state state;
 	wlr_output_state_init(&state);
 	wlr_output_state_set_enabled(&state, true);
@@ -390,7 +389,11 @@ static void cursor_button(struct wl_listener *listener, void *data) {
 static void cursor_axis(struct wl_listener *listener, void *data) {
 	struct wlr_pointer_axis_event *event = data;
 	wlr_seat_pointer_notify_axis(g_server->seat, event->time_msec,
-		event->orientation, event->delta, event->delta_discrete, event->source);
+		event->orientation, event->delta, event->delta_discrete, event->source
+#if BLUFF_WLROOTS_020
+		, WL_POINTER_AXIS_RELATIVE_DIRECTION_IDENTICAL
+#endif
+		);
 }
 
 static void cursor_frame(struct wl_listener *listener, void *data) {
@@ -512,7 +515,13 @@ int bluff_compositor_run(void) {
 	wl_list_init(&g_server->toplevels);
 
 	struct wlr_session *session = NULL;
-	g_server->backend = wlr_backend_autocreate(g_server->display, &session);
+	g_server->backend = wlr_backend_autocreate(
+#if BLUFF_WLROOTS_020
+		wl_display_get_event_loop(g_server->display),
+#else
+		g_server->display,
+#endif
+		&session);
 	if (!g_server->backend) {
 		wl_display_destroy(g_server->display);
 		free(g_server);
@@ -525,7 +534,11 @@ int bluff_compositor_run(void) {
 	g_server->allocator = wlr_allocator_autocreate(g_server->backend, g_server->renderer);
 	g_server->compositor = wlr_compositor_create(g_server->display, 6, g_server->renderer);
 	g_server->scene = wlr_scene_create();
-	g_server->output_layout = wlr_output_layout_create();
+	g_server->output_layout = wlr_output_layout_create(
+#if BLUFF_WLROOTS_020
+		g_server->display
+#endif
+	);
 	g_server->scene_layout = wlr_scene_attach_output_layout(g_server->scene, g_server->output_layout);
 	g_server->seat = wlr_seat_create(g_server->display, "seat0");
 	g_server->cursor = wlr_cursor_create();

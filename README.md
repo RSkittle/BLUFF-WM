@@ -43,7 +43,7 @@ Started by UnknownSkittle, simply because Niri was a good concept, but it was mi
 
 ## Building
 
-BLUFF-WM supports Zig 0.14, 0.15, and 0.16 with wlroots 0.17 for Linux development.
+BLUFF-WM supports Zig 0.14, 0.15, and 0.16. The default source build and Nix flake use wlroots 0.17; Arch packages use wlroots 0.20.
 
 ```sh
 zig build

@@ -69,9 +69,11 @@ fn trimLeading(value: []const u8, characters: []const u8) []const u8 {
 }
 
 fn readFileAlloc(allocator: std.mem.Allocator, path: []const u8, limit: usize) ?[]u8 {
-    const path_z = allocator.dupeZ(u8, path) catch return null;
-    defer allocator.free(path_z);
-    const file = fopen(path_z, "rb") orelse return null;
+    var path_z: [4096:0]u8 = undefined;
+    if (path.len >= path_z.len) return null;
+    @memcpy(path_z[0..path.len], path);
+    path_z[path.len] = 0;
+    const file = fopen(path_z[0..path.len :0], "rb") orelse return null;
     defer _ = fclose(file);
 
     const buffer = allocator.alloc(u8, limit) catch return null;

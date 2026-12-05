@@ -1,7 +1,7 @@
 .{
     .file_manager = "thunar",
-    .browser = "zen-browser",
+    .browser = "firefox",
     .terminal = "alacritty",
-    .editor = "emacs",
+    .editor = "mousepad",
     .launcher = "rofi -show drun",
 }

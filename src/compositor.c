@@ -10,6 +10,7 @@
 #include <string.h>
 #include <strings.h>
 #include <unistd.h>
+#include <sys/wait.h>
 #include <sys/stat.h>
 #include <drm_fourcc.h>
 #include <fontconfig/fontconfig.h>
@@ -25,18 +26,39 @@
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_cursor.h>
+#include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_xcursor_manager.h>
 #include <wlr/types/wlr_keyboard.h>
 #include <wlr/types/wlr_layer_shell_v1.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_pointer.h>
+#include <wlr/types/wlr_primary_selection_v1.h>
 #include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #if BLUFF_FEATURE_XWAYLAND
 #include <wlr/xwayland/xwayland.h>
 #endif
+
+struct launched_child {
+	pid_t pid;
+	pid_t process_group;
+	char action[32];
+	char command[256];
+};
+
+struct input_listener_bundle {
+	struct wl_listener device_destroy;
+	struct wl_listener *listeners[7];
+	size_t listener_count;
+};
+
+struct output_frame_listener {
+	struct wlr_output *output;
+	struct wl_listener frame;
+	struct wl_listener destroy;
+};
 
 struct server {
 	struct wl_display *display;
@@ -55,12 +77,18 @@ struct server {
 	struct wlr_output_layout *output_layout;
 	struct wlr_scene_output_layout *scene_layout;
 	struct wlr_seat *seat;
+	struct launched_child children[128];
+	size_t child_process_group_count;
+	char wayland_socket[128];
+	char private_dbus_address[512];
+	pid_t private_dbus_pid;
 	struct wlr_cursor *cursor;
 	struct wlr_xcursor_manager *cursor_manager;
 	struct wlr_xdg_shell *xdg_shell;
 	struct wlr_layer_shell_v1 *layer_shell;
 #if BLUFF_FEATURE_XWAYLAND
 	struct wlr_xwayland *xwayland;
+	struct wl_listener xwayland_ready;
 	struct wl_listener new_xwayland_surface;
 #endif
 	struct wl_list toplevels;
@@ -106,6 +134,13 @@ struct toplevel {
 	char title[160];
 };
 
+struct pending_toplevel {
+	struct wlr_xdg_surface *xdg;
+	struct wl_event_source *configure_idle;
+	struct wl_listener commit;
+	struct wl_listener destroy;
+};
+
 struct keyboard_listener {
 	struct wl_listener listener;
 	struct wlr_keyboard *keyboard;
@@ -113,14 +148,137 @@ struct keyboard_listener {
 
 struct layer_surface_listener {
 	struct wlr_layer_surface_v1 *layer_surface;
+	struct wlr_scene_layer_surface_v1 *scene_layer;
+	struct wl_event_source *configure_idle;
+	struct wl_listener commit;
 	struct wl_listener map;
 	struct wl_listener unmap;
 	struct wl_listener destroy;
+	bool configured;
 };
 
 static struct server *g_server;
 static FT_Library ui_font_library;
 static FT_Face ui_font_face;
+
+static int terminate_on_signal(int signal_number, void *data) {
+	struct server *server = data;
+	(void)signal_number;
+	wl_display_terminate(server->display);
+	return 0;
+}
+
+static void terminate_child_process_groups(struct server *server) {
+	for (size_t i = 0; i < server->child_process_group_count; i++)
+		(void)kill(-server->children[i].process_group, SIGTERM);
+	for (unsigned attempt = 0; attempt < 100; attempt++) {
+		bool running = false;
+		for (size_t i = 0; i < server->child_process_group_count;) {
+			int status;
+			pid_t result = waitpid(server->children[i].pid, &status, WNOHANG);
+			if (result == 0) {
+				running = true;
+				i++;
+			} else if (result > 0 || (result < 0 && errno == ECHILD)) {
+				server->child_process_group_count--;
+				server->children[i] = server->children[server->child_process_group_count];
+			} else i++;
+		}
+		if (!running) break;
+		(void)poll(NULL, 0, 10);
+	}
+	for (size_t i = 0; i < server->child_process_group_count; i++) {
+		(void)kill(-server->children[i].process_group, SIGKILL);
+		(void)waitpid(server->children[i].pid, NULL, 0);
+	}
+	server->child_process_group_count = 0;
+	if (server->private_dbus_pid > 0) {
+		(void)kill(server->private_dbus_pid, SIGTERM);
+		bool exited = false;
+		for (unsigned attempt = 0; attempt < 50; attempt++) {
+			pid_t result = waitpid(server->private_dbus_pid, NULL, WNOHANG);
+			if (result == server->private_dbus_pid ||
+					(result < 0 && errno == ECHILD)) {
+				exited = true;
+				break;
+			}
+			(void)poll(NULL, 0, 10);
+		}
+		if (!exited) {
+			(void)kill(server->private_dbus_pid, SIGKILL);
+			while (waitpid(server->private_dbus_pid, NULL, 0) < 0 && errno == EINTR) {}
+		}
+		server->private_dbus_pid = 0;
+	}
+}
+
+static bool start_private_dbus_session(struct server *server) {
+	int pipe_fds[2];
+	if (pipe(pipe_fds) != 0) return false;
+	pid_t pid = fork();
+	if (pid < 0) {
+		close(pipe_fds[0]);
+		close(pipe_fds[1]);
+		return false;
+	}
+	if (pid == 0) {
+		close(pipe_fds[0]);
+		if (dup2(pipe_fds[1], STDOUT_FILENO) < 0) _exit(126);
+		close(pipe_fds[1]);
+		execlp("dbus-daemon", "dbus-daemon", "--session", "--nofork",
+			"--print-address=1", (char *)NULL);
+		_exit(127);
+	}
+	close(pipe_fds[1]);
+	size_t length = 0;
+	while (length + 1 < sizeof(server->private_dbus_address)) {
+		char character;
+		ssize_t count = read(pipe_fds[0], &character, 1);
+		if (count <= 0) break;
+		if (character == '\n') break;
+		server->private_dbus_address[length++] = character;
+	}
+	close(pipe_fds[0]);
+	server->private_dbus_address[length] = '\0';
+	if (length == 0 || length + 1 >= sizeof(server->private_dbus_address)) {
+		(void)kill(pid, SIGTERM);
+		(void)waitpid(pid, NULL, 0);
+		return false;
+	}
+	server->private_dbus_pid = pid;
+	fprintf(stderr, "BLUFF-WM: nested D-Bus session started\n");
+	return true;
+}
+
+static int reap_children_on_signal(int signal_number, void *data) {
+	struct server *server = data;
+	(void)signal_number;
+	int status;
+	pid_t pid;
+	while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
+		for (size_t i = 0; i < server->child_process_group_count; i++) {
+			struct launched_child *child = &server->children[i];
+			if (child->pid != pid) continue;
+			if (WIFEXITED(status)) {
+				int code = WEXITSTATUS(status);
+				if (code == 0)
+					fprintf(stderr, "BLUFF-WM: action '%s' command '%s' exited successfully\n",
+						child->action, child->command);
+				else
+					fprintf(stderr, "BLUFF-WM: action '%s' command '%s' failed with exit code %d\n",
+						child->action, child->command, code);
+			} else if (WIFSIGNALED(status)) {
+				fprintf(stderr, "BLUFF-WM: action '%s' command '%s' terminated by signal %d%s\n",
+					child->action, child->command, WTERMSIG(status),
+					WCOREDUMP(status) ? " (core dumped)" : "");
+			}
+			server->child_process_group_count--;
+			server->children[i] = server->children[server->child_process_group_count];
+			break;
+		}
+	}
+	return 0;
+}
 
 static int ensure_directory(const char *path) {
 	if (mkdir(path, 0700) == 0 || errno == EEXIST) return 0;
@@ -235,9 +393,9 @@ int bluff_ensure_config(void) {
 	static const char apps[] =
 		".{\n"
 		"    .file_manager = \"thunar\",\n"
-		"    .browser = \"zen-browser\",\n"
+		"    .browser = \"firefox\",\n"
 		"    .terminal = \"alacritty\",\n"
-		"    .editor = \"emacs\",\n"
+		"    .editor = \"mousepad\",\n"
 		"    .launcher = \"rofi -show drun\",\n"
 		"}\n";
 	static const char portal[] =
@@ -258,28 +416,132 @@ int bluff_ensure_config(void) {
 static void reapply_layout(void);
 static void focus_toplevel(struct toplevel *t);
 
-static void spawn_command(const char *command) {
-	if (!command || !command[0]) return;
-	if (getenv("BLUFF_DEBUG"))
-		fprintf(stderr, "BLUFF-WM: spawning command: %s\n", command);
+static void log_binding_match(const char *action, const char *binding_name,
+		const char *alternate_binding_name) {
+	const char *binding = binding_name ? getenv(binding_name) : NULL;
+	const char *alternate = alternate_binding_name ?
+		getenv(alternate_binding_name) : NULL;
+	fprintf(stderr, "BLUFF-WM: keybind action='%s' binding='%s'%s%s%s matched\n",
+		action, binding ? binding : "UNBOUND",
+		alternate ? " alternate='" : "",
+		alternate ? alternate : "", alternate ? "'" : "");
+}
+
+static void spawn_command(const char *action, const char *command) {
+	if (!command || !command[0]) {
+		fprintf(stderr, "BLUFF-WM: cannot launch an empty command\n");
+		return;
+	}
+	char isolated_browser_command[4096];
+	const char *editor_fallback_command = "mousepad";
+	char isolated_rofi_command[4096];
+	const char *launch_command = command;
+	bool nested_mode = getenv("BLUFF_NESTED_MODE") &&
+		strcmp(getenv("BLUFF_NESTED_MODE"), "1") == 0;
+	bool rofi_command = strncmp(command, "rofi", 4) == 0 &&
+		(command[4] == '\0' || command[4] == ' ' || command[4] == '\t');
+	bool firefox_command =
+		(strncmp(command, "zen-browser", 11) == 0 &&
+			(command[11] == '\0' || command[11] == ' ' || command[11] == '\t')) ||
+		(strncmp(command, "firefox", 7) == 0 &&
+			(command[7] == '\0' || command[7] == ' ' || command[7] == '\t'));
+	if (nested_mode && strcmp(action, "browser") == 0 &&
+			strncmp(command, "zen-browser", 11) == 0) {
+		fprintf(stderr,
+			"BLUFF-WM: Zen Browser is crashing in nested Wayland; falling back to Firefox\n");
+		launch_command = "firefox --no-remote --new-instance";
+		firefox_command = true;
+	}
+	if (nested_mode && strcmp(action, "editor") == 0 &&
+			strncmp(command, "emacs", 5) == 0 &&
+			(command[5] == '\0' || command[5] == ' ' || command[5] == '\t')) {
+		fprintf(stderr,
+			"BLUFF-WM: Emacs is not creating a nested Wayland window; using Mousepad for the editor keybind\n");
+		launch_command = editor_fallback_command;
+	}
+	if (nested_mode && launch_command == command && firefox_command &&
+			!strstr(command, "--no-remote") && !strstr(command, "--new-instance")) {
+		int length = snprintf(isolated_browser_command,
+			sizeof(isolated_browser_command), "%s --no-remote --new-instance", command);
+		if (length < 0 || (size_t)length >= sizeof(isolated_browser_command)) {
+			fprintf(stderr, "BLUFF-WM: browser command is too long to isolate\n");
+			return;
+		}
+		launch_command = isolated_browser_command;
+	}
+	if (nested_mode && rofi_command && !strstr(command, "-pid")) {
+		int length = snprintf(isolated_rofi_command, sizeof(isolated_rofi_command),
+			"%s -pid \"$XDG_RUNTIME_DIR/bluff-wm-rofi-$$.pid\"", command);
+		if (length < 0 || (size_t)length >= sizeof(isolated_rofi_command)) {
+			fprintf(stderr, "BLUFF-WM: launcher command is too long to isolate\n");
+			return;
+		}
+		launch_command = isolated_rofi_command;
+	}
+	fprintf(stderr, "BLUFF-WM: action '%s' launching '%s'%s\n", action,
+		launch_command, nested_mode ? " [nested Wayland]" : "");
 	pid_t pid = fork();
 	if (pid == 0) {
+		if (setpgid(0, 0) != 0)
+			fprintf(stderr, "BLUFF-WM: could not isolate app process group: %s\n",
+				strerror(errno));
 		signal(SIGCHLD, SIG_DFL);
-		const char *nested_mode = getenv("BLUFF_NESTED_MODE");
-		if (nested_mode && strcmp(nested_mode, "1") == 0) {
-			if (unsetenv("DISPLAY") != 0 ||
+		if (nested_mode) {
+			if (setenv("WAYLAND_DISPLAY", g_server->wayland_socket, 1) != 0 ||
+					unsetenv("DISPLAY") != 0 ||
 					unsetenv("ALACRITTY_SOCKET") != 0 ||
-					setenv("GDK_BACKEND", "wayland", 1) != 0 ||
-					setenv("WINIT_UNIX_BACKEND", "wayland", 1) != 0) {
+					unsetenv("DBUS_STARTER_ADDRESS") != 0 ||
+					unsetenv("DBUS_STARTER_BUS_TYPE") != 0 ||
+					(firefox_command ? unsetenv("GDK_BACKEND") :
+						setenv("GDK_BACKEND", "wayland", 1)) != 0 ||
+					setenv("WINIT_UNIX_BACKEND", "wayland", 1) != 0 ||
+					setenv("MOZ_NO_REMOTE", "1", 1) != 0 ||
+					setenv("MOZ_ENABLE_WAYLAND", "1", 1) != 0 ||
+					setenv("XDG_SESSION_TYPE", "wayland", 1) != 0 ||
+					setenv("QT_QPA_PLATFORM", "wayland", 1) != 0 ||
+					setenv("SDL_VIDEODRIVER", "wayland", 1) != 0 ||
+					setenv("ELECTRON_OZONE_PLATFORM_HINT", "wayland", 1) != 0) {
 				fprintf(stderr, "BLUFF-WM: could not configure nested app environment: %s\n",
 					strerror(errno));
 				_exit(126);
 			}
+			if (g_server->private_dbus_address[0]) {
+				if (setenv("DBUS_SESSION_BUS_ADDRESS",
+						g_server->private_dbus_address, 1) != 0) {
+					fprintf(stderr, "BLUFF-WM: could not isolate app D-Bus session: %s\n",
+						strerror(errno));
+					_exit(126);
+				}
+			} else if (unsetenv("DBUS_SESSION_BUS_ADDRESS") != 0) {
+				fprintf(stderr, "BLUFF-WM: could not clear host D-Bus session: %s\n",
+					strerror(errno));
+				_exit(126);
+			}
+			if (getenv("BLUFF_DEBUG"))
+				fprintf(stderr,
+					"BLUFF-WM: child environment action='%s' WAYLAND_DISPLAY=%s DISPLAY=<unset> XDG_RUNTIME_DIR=%s\n",
+					action, g_server->wayland_socket,
+					getenv("XDG_RUNTIME_DIR") ? getenv("XDG_RUNTIME_DIR") : "<unset>");
 		}
-		execl("/bin/sh", "sh", "-c", command, (char *)NULL);
+		execl("/bin/sh", "sh", "-c", launch_command, (char *)NULL);
 		_exit(127);
 	}
-	if (pid < 0) fprintf(stderr, "BLUFF-WM: could not launch command: %s\n", strerror(errno));
+	if (pid < 0) {
+		fprintf(stderr, "BLUFF-WM: could not launch command: %s\n", strerror(errno));
+	} else {
+		(void)setpgid(pid, pid);
+		if (g_server->child_process_group_count <
+				sizeof(g_server->children) / sizeof(g_server->children[0])) {
+			struct launched_child *child =
+				&g_server->children[g_server->child_process_group_count++];
+			child->pid = pid;
+			child->process_group = pid;
+			snprintf(child->action, sizeof(child->action), "%s", action);
+			snprintf(child->command, sizeof(child->command), "%s", launch_command);
+		} else {
+			fprintf(stderr, "BLUFF-WM: app process tracking limit reached\n");
+		}
+	}
 }
 
 static struct toplevel *focused_toplevel(void) {
@@ -791,6 +1053,8 @@ static void layer_surface_map(struct wl_listener *listener, void *data) {
 	struct layer_surface_listener *layer =
 		wl_container_of(listener, layer, map);
 	(void)data;
+	fprintf(stderr, "BLUFF-WM: mapped layer surface '%s'\n",
+		layer->layer_surface->namespace ? layer->layer_surface->namespace : "unnamed");
 	if (layer->layer_surface->current.keyboard_interactive !=
 			ZWLR_LAYER_SURFACE_V1_KEYBOARD_INTERACTIVITY_NONE) {
 		struct wlr_keyboard *keyboard = g_server->keyboard;
@@ -815,10 +1079,39 @@ static void layer_surface_destroy(struct wl_listener *listener, void *data) {
 	struct layer_surface_listener *layer =
 		wl_container_of(listener, layer, destroy);
 	(void)data;
+	if (layer->configure_idle) wl_event_source_remove(layer->configure_idle);
+	wl_list_remove(&layer->commit.link);
 	wl_list_remove(&layer->map.link);
 	wl_list_remove(&layer->unmap.link);
 	wl_list_remove(&layer->destroy.link);
 	free(layer);
+}
+
+static void configure_layer_surface(struct layer_surface_listener *layer) {
+	if (layer->configured) return;
+#if BLUFF_WLROOTS_020
+	if (!layer->layer_surface->initialized) return;
+#endif
+	struct wlr_box full_area;
+	wlr_output_layout_get_box(g_server->output_layout,
+		layer->layer_surface->output, &full_area);
+	struct wlr_box usable_area = full_area;
+	wlr_scene_layer_surface_v1_configure(layer->scene_layer,
+		&full_area, &usable_area);
+	layer->configured = true;
+}
+
+static void layer_surface_commit(struct wl_listener *listener, void *data) {
+	struct layer_surface_listener *layer =
+		wl_container_of(listener, layer, commit);
+	(void)data;
+	configure_layer_surface(layer);
+}
+
+static void layer_surface_configure_idle(void *data) {
+	struct layer_surface_listener *layer = data;
+	layer->configure_idle = NULL;
+	configure_layer_surface(layer);
 }
 
 static void handle_new_layer_surface(struct wl_listener *listener, void *data) {
@@ -857,12 +1150,6 @@ static void handle_new_layer_surface(struct wl_listener *listener, void *data) {
 		wlr_layer_surface_v1_destroy(layer_surface);
 		return;
 	}
-	struct wlr_box full_area;
-	wlr_output_layout_get_box(g_server->output_layout,
-		layer_surface->output, &full_area);
-	struct wlr_box usable_area = full_area;
-	wlr_scene_layer_surface_v1_configure(scene_layer, &full_area, &usable_area);
-
 	struct layer_surface_listener *layer = calloc(1, sizeof(*layer));
 	if (!layer) {
 		fprintf(stderr, "BLUFF-WM: failed to track layer surface\n");
@@ -870,12 +1157,18 @@ static void handle_new_layer_surface(struct wl_listener *listener, void *data) {
 		return;
 	}
 	layer->layer_surface = layer_surface;
+	layer->scene_layer = scene_layer;
+	layer->commit.notify = layer_surface_commit;
+	wl_signal_add(&layer_surface->surface->events.commit, &layer->commit);
 	layer->map.notify = layer_surface_map;
 	wl_signal_add(&layer_surface->surface->events.map, &layer->map);
 	layer->unmap.notify = layer_surface_unmap;
 	wl_signal_add(&layer_surface->surface->events.unmap, &layer->unmap);
 	layer->destroy.notify = layer_surface_destroy;
 	wl_signal_add(&layer_surface->events.destroy, &layer->destroy);
+	layer->configure_idle = wl_event_loop_add_idle(
+		wl_display_get_event_loop(g_server->display),
+		layer_surface_configure_idle, layer);
 }
 
 static void toplevel_map(struct wl_listener *listener, void *data) {
@@ -884,6 +1177,8 @@ static void toplevel_map(struct wl_listener *listener, void *data) {
 	t->mapped = true;
 	t->workspace = g_server->active_workspace;
 	snprintf(t->title, sizeof(t->title), "%s", t->xdg->title ? t->xdg->title : "UNTITLED");
+	fprintf(stderr, "BLUFF-WM: mapped window app_id='%s' title='%s'\n",
+		t->xdg->app_id ? t->xdg->app_id : "unknown", t->title);
 	wl_list_insert(&g_server->toplevels, &t->link);
 	reapply_layout();
 	focus_toplevel(t);
@@ -912,6 +1207,11 @@ static void toplevel_unmap(struct wl_listener *listener, void *data) {
 
 static void toplevel_destroy(struct wl_listener *listener, void *data) {
 	struct toplevel *t = wl_container_of(listener, t, destroy);
+	(void)data;
+	wl_list_remove(&t->map.link);
+	wl_list_remove(&t->unmap.link);
+	wl_list_remove(&t->destroy.link);
+	wl_list_remove(&t->commit.link);
 	wl_list_remove(&t->link);
 	free(t);
 	reapply_layout();
@@ -930,15 +1230,42 @@ static void toplevel_commit(struct wl_listener *listener, void *data) {
 	if (title_changed && g_server->overview_active) refresh_ui_scene();
 }
 
-static void handle_new_xdg_surface(struct wl_listener *listener, void *data) {
-	(void)listener;
-	struct wlr_xdg_surface *xdg = data;
-	if (xdg->role != WLR_XDG_SURFACE_ROLE_TOPLEVEL) return;
+static void pending_toplevel_destroy(struct wl_listener *listener, void *data) {
+	struct pending_toplevel *pending =
+		wl_container_of(listener, pending, destroy);
+	(void)data;
+	if (pending->configure_idle) wl_event_source_remove(pending->configure_idle);
+	wl_list_remove(&pending->commit.link);
+	wl_list_remove(&pending->destroy.link);
+	free(pending);
+}
+
+static void configure_pending_toplevel(struct pending_toplevel *pending) {
+	struct wlr_xdg_surface *xdg = pending->xdg;
+	if (!xdg->initialized) return;
+	if (pending->configure_idle) {
+		wl_event_source_remove(pending->configure_idle);
+		pending->configure_idle = NULL;
+	}
+	wl_list_remove(&pending->commit.link);
+	wl_list_remove(&pending->destroy.link);
+	struct wlr_xdg_toplevel *xdg_toplevel = xdg->toplevel;
 	struct toplevel *t = calloc(1, sizeof(*t));
-	if (!t) return;
+	if (!t) {
+		fprintf(stderr, "BLUFF-WM: failed to allocate toplevel state\n");
+		free(pending);
+		return;
+	}
 	t->server = g_server;
-	t->xdg = xdg->toplevel;
+	t->xdg = xdg_toplevel;
 	t->scene = wlr_scene_xdg_surface_create(g_server->window_layer, xdg);
+	if (!t->scene) {
+		fprintf(stderr, "BLUFF-WM: failed to create scene for app_id='%s'\n",
+			xdg_toplevel->app_id ? xdg_toplevel->app_id : "");
+		free(t);
+		free(pending);
+		return;
+	}
 	t->workspace = g_server->active_workspace;
 	wl_list_init(&t->link);
 	t->map.notify = toplevel_map;
@@ -951,6 +1278,41 @@ static void handle_new_xdg_surface(struct wl_listener *listener, void *data) {
 	wl_signal_add(&xdg->surface->events.commit, &t->commit);
 	wlr_xdg_toplevel_set_tiled(t->xdg, WLR_EDGE_TOP | WLR_EDGE_BOTTOM | WLR_EDGE_LEFT | WLR_EDGE_RIGHT);
 	wlr_xdg_surface_schedule_configure(xdg);
+	fprintf(stderr, "BLUFF-WM: configured toplevel app_id='%s' title='%s'\n",
+		xdg_toplevel->app_id ? xdg_toplevel->app_id : "",
+		xdg_toplevel->title ? xdg_toplevel->title : "");
+	free(pending);
+}
+
+static void pending_toplevel_commit(struct wl_listener *listener, void *data) {
+	struct pending_toplevel *pending =
+		wl_container_of(listener, pending, commit);
+	(void)data;
+	configure_pending_toplevel(pending);
+}
+
+static void pending_toplevel_configure_idle(void *data) {
+	struct pending_toplevel *pending = data;
+	pending->configure_idle = NULL;
+	configure_pending_toplevel(pending);
+}
+
+static void handle_new_xdg_toplevel(struct wl_listener *listener, void *data) {
+	(void)listener;
+	struct wlr_xdg_toplevel *xdg_toplevel = data;
+	struct pending_toplevel *pending = calloc(1, sizeof(*pending));
+	if (!pending) {
+		fprintf(stderr, "BLUFF-WM: failed to track new toplevel\n");
+		return;
+	}
+	pending->xdg = xdg_toplevel->base;
+	pending->commit.notify = pending_toplevel_commit;
+	wl_signal_add(&pending->xdg->surface->events.commit, &pending->commit);
+	pending->destroy.notify = pending_toplevel_destroy;
+	wl_signal_add(&pending->xdg->events.destroy, &pending->destroy);
+	pending->configure_idle = wl_event_loop_add_idle(
+		wl_display_get_event_loop(g_server->display),
+		pending_toplevel_configure_idle, pending);
 }
 
 static void output_frame(struct wl_listener *listener, void *data) {
@@ -963,6 +1325,15 @@ static void output_frame(struct wl_listener *listener, void *data) {
 		wlr_scene_output_send_frame_done(scene_output, &now);
 	}
 	wlr_output_schedule_frame(output);
+}
+
+static void output_frame_destroy(struct wl_listener *listener, void *data) {
+	struct output_frame_listener *frame =
+		wl_container_of(listener, frame, destroy);
+	(void)data;
+	wl_list_remove(&frame->frame.link);
+	wl_list_remove(&frame->destroy.link);
+	free(frame);
 }
 
 static void handle_new_output(struct wl_listener *listener, void *data) {
@@ -993,10 +1364,13 @@ static void handle_new_output(struct wl_listener *listener, void *data) {
 	wlr_scene_output_layout_add_output(g_server->scene_layout, lo, scene_output);
 	wlr_xcursor_manager_load(g_server->cursor_manager, output->scale);
 	wlr_cursor_set_xcursor(g_server->cursor, g_server->cursor_manager, "default");
-	struct wl_listener *frame = calloc(1, sizeof(*frame));
+	struct output_frame_listener *frame = calloc(1, sizeof(*frame));
 	if (frame) {
-		frame->notify = output_frame;
-		wl_signal_add(&output->events.frame, frame);
+		frame->output = output;
+		frame->frame.notify = output_frame;
+		wl_signal_add(&output->events.frame, &frame->frame);
+		frame->destroy.notify = output_frame_destroy;
+		wl_signal_add(&output->events.destroy, &frame->destroy);
 	}
 	reapply_layout();
 	refresh_ui_scene();
@@ -1004,10 +1378,14 @@ static void handle_new_output(struct wl_listener *listener, void *data) {
 
 static bool binding_matches(const char *environment_name, xkb_keysym_t symbol,
 		uint32_t modifiers) {
+	static const char *reported_invalid[64];
+	static size_t reported_invalid_count;
 	const char *binding = getenv(environment_name);
 	if (!binding || !binding[0]) return false;
 	char copy[160];
-	if (strlen(binding) >= sizeof(copy)) return false;
+	if (strlen(binding) >= sizeof(copy)) {
+		goto invalid_binding;
+	}
 	strcpy(copy, binding);
 	uint32_t required = 0;
 	char *key_name = NULL;
@@ -1032,21 +1410,32 @@ static bool binding_matches(const char *environment_name, xkb_keysym_t symbol,
 		else if (strcasecmp(part, "Shift") == 0)
 			required |= WLR_MODIFIER_SHIFT;
 		else if (key_name)
-			return false;
+			goto invalid_binding;
 		else
 			key_name = part;
 	}
-	if (!key_name) return false;
+	if (!key_name) goto invalid_binding;
 	uint32_t relevant = WLR_MODIFIER_LOGO | WLR_MODIFIER_ALT |
 		WLR_MODIFIER_CTRL | WLR_MODIFIER_SHIFT;
-	if ((modifiers & relevant) != required) return false;
+	if (strcasecmp(key_name, "Equals") == 0) key_name = "equal";
 	xkb_keysym_t expected = xkb_keysym_from_name(key_name, XKB_KEYSYM_CASE_INSENSITIVE);
-	if (expected == XKB_KEY_NoSymbol) return false;
+	if (expected == XKB_KEY_NoSymbol) goto invalid_binding;
+	if ((modifiers & relevant) != required) return false;
 	if (symbol == XKB_KEY_plus) symbol = XKB_KEY_equal;
 	if (symbol == XKB_KEY_underscore) symbol = XKB_KEY_minus;
 	if (expected == XKB_KEY_plus) expected = XKB_KEY_equal;
 	if (expected == XKB_KEY_underscore) expected = XKB_KEY_minus;
 	return xkb_keysym_to_lower(symbol) == xkb_keysym_to_lower(expected);
+
+invalid_binding:
+	for (size_t i = 0; i < reported_invalid_count; i++) {
+		if (strcmp(reported_invalid[i], environment_name) == 0) return false;
+	}
+	if (reported_invalid_count < sizeof(reported_invalid) / sizeof(reported_invalid[0]))
+		reported_invalid[reported_invalid_count++] = environment_name;
+	fprintf(stderr, "BLUFF-WM: ignoring invalid key binding %s=%s\n",
+		environment_name, binding);
+	return false;
 }
 
 static bool xkb_modifier_active(struct wlr_keyboard *keyboard, const char *name) {
@@ -1246,8 +1635,9 @@ static void keyboard_key(struct wl_listener *listener, void *data) {
 	bool vt_key = ctrl_alt && symbol >= XKB_KEY_F1 && symbol <= XKB_KEY_F12;
 	if (vt_key) {
 		if (pressed) {
+			unsigned vt = (unsigned)(symbol - XKB_KEY_F1) + 1;
+			fprintf(stderr, "BLUFF-WM: keybind action='switch_vt' target=%u matched\n", vt);
 			if (g_server->session) {
-				unsigned vt = (unsigned)(symbol - XKB_KEY_F1) + 1;
 				if (!wlr_session_change_vt(g_server->session, vt))
 					fprintf(stderr, "BLUFF-WM: failed to switch to VT %u\n", vt);
 			} else {
@@ -1262,17 +1652,28 @@ static void keyboard_key(struct wl_listener *listener, void *data) {
 		if (handled) return;
 		handled = true;
 		if (pressed && symbol == XKB_KEY_Escape) {
+			fprintf(stderr, "BLUFF-WM: keybind action='close_overview' key='Escape' matched\n");
 			close_overview(false);
 		} else if (pressed) {
-			if (binding_matches("BLUFF_BIND_OVERVIEW", symbol, modifiers))
+			if (binding_matches("BLUFF_BIND_OVERVIEW", symbol, modifiers)) {
+				log_binding_match("close_overview", "BLUFF_BIND_OVERVIEW", NULL);
 				close_overview(false);
-			else if (symbol == XKB_KEY_Return || symbol == XKB_KEY_KP_Enter)
+			} else if (symbol == XKB_KEY_Return || symbol == XKB_KEY_KP_Enter) {
+				fprintf(stderr, "BLUFF-WM: keybind action='select_overview_window' key='Enter' matched\n");
 				close_overview(true);
-			else if (symbol == XKB_KEY_Left) move_overview_selection(-1);
-			else if (symbol == XKB_KEY_Right || symbol == XKB_KEY_Tab)
+			} else if (symbol == XKB_KEY_Left) {
+				fprintf(stderr, "BLUFF-WM: keybind action='overview_left' key='Left' matched\n");
+				move_overview_selection(-1);
+			} else if (symbol == XKB_KEY_Right || symbol == XKB_KEY_Tab) {
+				fprintf(stderr, "BLUFF-WM: keybind action='overview_next' key='Right/Tab' matched\n");
 				move_overview_selection(1);
-			else if (symbol == XKB_KEY_Up) move_overview_selection(-2);
-			else if (symbol == XKB_KEY_Down) move_overview_selection(2);
+			} else if (symbol == XKB_KEY_Up) {
+				fprintf(stderr, "BLUFF-WM: keybind action='overview_up' key='Up' matched\n");
+				move_overview_selection(-2);
+			} else if (symbol == XKB_KEY_Down) {
+				fprintf(stderr, "BLUFF-WM: keybind action='overview_down' key='Down' matched\n");
+				move_overview_selection(2);
+			}
 		}
 		if (pressed) remember_swallowed_keycode(event->keycode);
 		return;
@@ -1280,11 +1681,13 @@ static void keyboard_key(struct wl_listener *listener, void *data) {
 
 	if (g_server->cheatsheet_active && pressed) {
 		if (symbol == XKB_KEY_Escape) {
+			fprintf(stderr, "BLUFF-WM: keybind action='close_cheatsheet' key='Escape' matched\n");
 			close_cheatsheet();
 			remember_swallowed_keycode(event->keycode);
 			return;
 		}
 		if (binding_matches("BLUFF_BIND_CHEATSHEET", symbol, modifiers)) {
+			log_binding_match("close_cheatsheet", "BLUFF_BIND_CHEATSHEET", NULL);
 			close_cheatsheet();
 			remember_swallowed_keycode(event->keycode);
 			return;
@@ -1298,48 +1701,65 @@ static void keyboard_key(struct wl_listener *listener, void *data) {
 
 	if (pressed) {
 		if (!handled && binding_matches("BLUFF_BIND_OVERVIEW", symbol, modifiers)) {
+			log_binding_match("overview", "BLUFF_BIND_OVERVIEW", NULL);
 			open_overview();
 			handled = true;
 		} else if (!handled && binding_matches("BLUFF_BIND_CHEATSHEET", symbol, modifiers)) {
+			log_binding_match("cheatsheet", "BLUFF_BIND_CHEATSHEET", NULL);
 			g_server->cheatsheet_active = true;
 			reapply_layout();
 			refresh_ui_scene();
 			handled = true;
 		} else if (!handled && (binding_matches("BLUFF_BIND_TERMINAL", symbol, modifiers) ||
 				binding_matches("BLUFF_BIND_TERMINAL_RETURN", symbol, modifiers))) {
-			spawn_command(getenv("BLUFF_TERMINAL"));
+			log_binding_match("terminal", "BLUFF_BIND_TERMINAL",
+				"BLUFF_BIND_TERMINAL_RETURN");
+			spawn_command("terminal", getenv("BLUFF_TERMINAL"));
 			handled = true;
 		} else if (!handled && (binding_matches("BLUFF_BIND_FILE_MANAGER", symbol, modifiers) ||
 				binding_matches("BLUFF_BIND_FILE_MANAGER_ALT", symbol, modifiers))) {
-			spawn_command(getenv("BLUFF_FILE_MANAGER"));
+			log_binding_match("file_manager", "BLUFF_BIND_FILE_MANAGER",
+				"BLUFF_BIND_FILE_MANAGER_ALT");
+			spawn_command("file_manager", getenv("BLUFF_FILE_MANAGER"));
 			handled = true;
 		} else if (!handled && binding_matches("BLUFF_BIND_BROWSER", symbol, modifiers)) {
-			spawn_command(getenv("BLUFF_BROWSER"));
+			log_binding_match("browser", "BLUFF_BIND_BROWSER", NULL);
+			spawn_command("browser", getenv("BLUFF_BROWSER"));
 			handled = true;
 		} else if (!handled && binding_matches("BLUFF_BIND_LAUNCHER", symbol, modifiers)) {
-			spawn_command(getenv("BLUFF_LAUNCHER"));
+			log_binding_match("launcher", "BLUFF_BIND_LAUNCHER", NULL);
+			spawn_command("launcher", getenv("BLUFF_LAUNCHER"));
 			handled = true;
 		} else if (!handled && binding_matches("BLUFF_BIND_EDITOR", symbol, modifiers)) {
-			spawn_command(getenv("BLUFF_EDITOR"));
+			log_binding_match("editor", "BLUFF_BIND_EDITOR", NULL);
+			spawn_command("editor", getenv("BLUFF_EDITOR"));
 			handled = true;
 		} else if (!handled && binding_matches("BLUFF_BIND_CLOSE_WINDOW", symbol, modifiers)) {
+			log_binding_match("close_window", "BLUFF_BIND_CLOSE_WINDOW", NULL);
 			struct toplevel *focused = focused_toplevel();
 			if (focused) wlr_xdg_toplevel_send_close(focused->xdg);
+			else fprintf(stderr, "BLUFF-WM: close-window binding has no focused window\n");
 			handled = true;
 		} else if (!handled && binding_matches("BLUFF_BIND_QUIT", symbol, modifiers)) {
+			log_binding_match("quit", "BLUFF_BIND_QUIT", NULL);
 			wl_display_terminate(g_server->display);
 			handled = true;
 		} else if (!handled && (binding_matches("BLUFF_BIND_FOCUS_LEFT", symbol, modifiers) ||
 				binding_matches("BLUFF_BIND_FOCUS_RIGHT", symbol, modifiers))) {
 			int direction = binding_matches("BLUFF_BIND_FOCUS_LEFT", symbol, modifiers) ? -1 : 1;
+			log_binding_match(direction < 0 ? "focus_left" : "focus_right",
+				direction < 0 ? "BLUFF_BIND_FOCUS_LEFT" : "BLUFF_BIND_FOCUS_RIGHT", NULL);
 			struct toplevel *focused = focused_toplevel();
 			struct toplevel *next = adjacent_window(focused, direction);
 			if (next) focus_toplevel(next);
+			else fprintf(stderr, "BLUFF-WM: focus binding has no window to focus\n");
 			handled = true;
 		} else if (!handled && (binding_matches("BLUFF_BIND_MOVE_LEFT", symbol, modifiers) ||
 				binding_matches("BLUFF_BIND_MOVE_RIGHT", symbol, modifiers))) {
 			struct toplevel *focused = focused_toplevel();
 			bool move_left = binding_matches("BLUFF_BIND_MOVE_LEFT", symbol, modifiers);
+			log_binding_match(move_left ? "move_left" : "move_right",
+				move_left ? "BLUFF_BIND_MOVE_LEFT" : "BLUFF_BIND_MOVE_RIGHT", NULL);
 			struct toplevel *neighbor = linear_workspace_neighbor(focused, move_left ? -1 : 1);
 			if (focused && neighbor) {
 				if (move_left) {
@@ -1350,12 +1770,14 @@ static void keyboard_key(struct wl_listener *listener, void *data) {
 					wl_list_insert(&neighbor->link, &focused->link);
 				}
 				reapply_layout();
-			}
+			} else fprintf(stderr, "BLUFF-WM: move binding needs a focused window and a neighbor\n");
 			handled = true;
 		} else if (!handled && binding_matches("BLUFF_BIND_FOCUS_NEXT", symbol, modifiers)) {
+			log_binding_match("focus_next", "BLUFF_BIND_FOCUS_NEXT", NULL);
 			struct toplevel *focused = focused_toplevel();
 			struct toplevel *next = adjacent_window(focused, 1);
 			if (next) focus_toplevel(next);
+			else fprintf(stderr, "BLUFF-WM: focus-next binding has no window to focus\n");
 			handled = true;
 		} else if (!handled &&
 				(binding_matches("BLUFF_BIND_RESIZE_WIDTH_INCREASE", symbol, modifiers) ||
@@ -1364,15 +1786,25 @@ static void keyboard_key(struct wl_listener *listener, void *data) {
 				 binding_matches("BLUFF_BIND_RESIZE_HEIGHT_DECREASE", symbol, modifiers))) {
 			struct toplevel *focused = focused_toplevel();
 			if (focused) {
-				int delta = binding_matches("BLUFF_BIND_RESIZE_WIDTH_INCREASE", symbol, modifiers) ||
-					binding_matches("BLUFF_BIND_RESIZE_HEIGHT_INCREASE", symbol, modifiers) ? 40 : -40;
-				if (binding_matches("BLUFF_BIND_RESIZE_WIDTH_INCREASE", symbol, modifiers) ||
-					binding_matches("BLUFF_BIND_RESIZE_WIDTH_DECREASE", symbol, modifiers))
+				bool width_binding = binding_matches("BLUFF_BIND_RESIZE_WIDTH_INCREASE", symbol, modifiers) ||
+					binding_matches("BLUFF_BIND_RESIZE_WIDTH_DECREASE", symbol, modifiers);
+				bool increase = binding_matches("BLUFF_BIND_RESIZE_WIDTH_INCREASE", symbol, modifiers) ||
+					binding_matches("BLUFF_BIND_RESIZE_HEIGHT_INCREASE", symbol, modifiers);
+				const char *resize_binding = binding_matches("BLUFF_BIND_RESIZE_WIDTH_INCREASE", symbol, modifiers) ?
+					"BLUFF_BIND_RESIZE_WIDTH_INCREASE" :
+					binding_matches("BLUFF_BIND_RESIZE_WIDTH_DECREASE", symbol, modifiers) ?
+					"BLUFF_BIND_RESIZE_WIDTH_DECREASE" :
+					binding_matches("BLUFF_BIND_RESIZE_HEIGHT_INCREASE", symbol, modifiers) ?
+					"BLUFF_BIND_RESIZE_HEIGHT_INCREASE" : "BLUFF_BIND_RESIZE_HEIGHT_DECREASE";
+				log_binding_match(width_binding ? "resize_width" : "resize_height",
+					resize_binding, NULL);
+				int delta = increase ? 40 : -40;
+				if (width_binding)
 					focused->resize_width += delta;
 				else
 					focused->resize_height += delta;
 				reapply_layout();
-			}
+			} else fprintf(stderr, "BLUFF-WM: resize binding has no focused window\n");
 			handled = true;
 		} else if (!handled) {
 			static const char *const workspace_bindings[] = {
@@ -1382,6 +1814,9 @@ static void keyboard_key(struct wl_listener *listener, void *data) {
 			};
 			for (int i = 0; i < 9; i++) {
 				if (binding_matches(workspace_bindings[i], symbol, modifiers)) {
+					char action[24];
+					snprintf(action, sizeof(action), "workspace_%d", i + 1);
+					log_binding_match(action, workspace_bindings[i], NULL);
 					switch_workspace(i);
 					handled = true;
 					break;
@@ -1451,9 +1886,35 @@ static void seat_request_cursor(struct wl_listener *listener, void *data) {
 	}
 }
 
+static void input_device_destroy(struct wl_listener *listener, void *data) {
+	struct input_listener_bundle *bundle =
+		wl_container_of(listener, bundle, device_destroy);
+	(void)data;
+	for (size_t i = 0; i < bundle->listener_count; i++) {
+		wl_list_remove(&bundle->listeners[i]->link);
+		free(bundle->listeners[i]);
+	}
+	wl_list_remove(&bundle->device_destroy.link);
+	free(bundle);
+}
+
+static void track_input_listener(struct input_listener_bundle *bundle,
+		struct wl_listener *listener) {
+	if (listener && bundle->listener_count <
+			sizeof(bundle->listeners) / sizeof(bundle->listeners[0]))
+		bundle->listeners[bundle->listener_count++] = listener;
+}
+
 static void handle_new_input(struct wl_listener *listener, void *data) {
 	(void)listener;
 	struct wlr_input_device *device = data;
+	struct input_listener_bundle *bundle = calloc(1, sizeof(*bundle));
+	if (!bundle) {
+		fprintf(stderr, "BLUFF-WM: failed to allocate input listener tracking\n");
+		return;
+	}
+	bundle->device_destroy.notify = input_device_destroy;
+	wl_signal_add(&device->events.destroy, &bundle->device_destroy);
 	if (device->type == WLR_INPUT_DEVICE_KEYBOARD) {
 		struct wlr_keyboard *keyboard = wlr_keyboard_from_input_device(device);
 		struct xkb_context *context = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
@@ -1471,11 +1932,13 @@ static void handle_new_input(struct wl_listener *listener, void *data) {
 			key_listener->keyboard = keyboard;
 			key_listener->listener.notify = keyboard_key;
 			wl_signal_add(&keyboard->events.key, &key_listener->listener);
+			track_input_listener(bundle, &key_listener->listener);
 		}
 		if (mod_listener) {
 			mod_listener->keyboard = keyboard;
 			mod_listener->listener.notify = keyboard_modifiers;
 			wl_signal_add(&keyboard->events.modifiers, &mod_listener->listener);
+			track_input_listener(bundle, &mod_listener->listener);
 		}
 		g_server->seat_capabilities |= WL_SEAT_CAPABILITY_KEYBOARD;
 	}
@@ -1487,11 +1950,11 @@ static void handle_new_input(struct wl_listener *listener, void *data) {
 		struct wl_listener *button = calloc(1, sizeof(*button));
 		struct wl_listener *axis = calloc(1, sizeof(*axis));
 		struct wl_listener *frame = calloc(1, sizeof(*frame));
-		if (motion) { motion->notify = cursor_motion; wl_signal_add(&pointer->events.motion, motion); }
-		if (absolute) { absolute->notify = cursor_motion_absolute; wl_signal_add(&pointer->events.motion_absolute, absolute); }
-		if (button) { button->notify = cursor_button; wl_signal_add(&pointer->events.button, button); }
-		if (axis) { axis->notify = cursor_axis; wl_signal_add(&pointer->events.axis, axis); }
-		if (frame) { frame->notify = cursor_frame; wl_signal_add(&pointer->events.frame, frame); }
+		if (motion) { motion->notify = cursor_motion; wl_signal_add(&pointer->events.motion, motion); track_input_listener(bundle, motion); }
+		if (absolute) { absolute->notify = cursor_motion_absolute; wl_signal_add(&pointer->events.motion_absolute, absolute); track_input_listener(bundle, absolute); }
+		if (button) { button->notify = cursor_button; wl_signal_add(&pointer->events.button, button); track_input_listener(bundle, button); }
+		if (axis) { axis->notify = cursor_axis; wl_signal_add(&pointer->events.axis, axis); track_input_listener(bundle, axis); }
+		if (frame) { frame->notify = cursor_frame; wl_signal_add(&pointer->events.frame, frame); track_input_listener(bundle, frame); }
 		g_server->seat_capabilities |= WL_SEAT_CAPABILITY_POINTER;
 	}
 	wlr_seat_set_capabilities(g_server->seat, g_server->seat_capabilities);
@@ -1550,16 +2013,38 @@ static void xwayland_new_surface(struct wl_listener *listener, void *data) {
 	view->destroy.notify = xwayland_destroy;
 	wl_signal_add(&surface->events.destroy, &view->destroy);
 }
+
+static void xwayland_ready_notify(struct wl_listener *listener, void *data) {
+	struct server *server = wl_container_of(listener, server, xwayland_ready);
+	(void)data;
+	fprintf(stderr, "BLUFF-WM: XWayland ready on %s\n",
+		server->xwayland->display_name);
+}
 #endif
 
 int bluff_compositor_run(void) {
-	signal(SIGCHLD, SIG_IGN);
 	g_server = calloc(1, sizeof(*g_server));
 	if (!g_server) return 1;
 	if (!ui_init_font())
 		fprintf(stderr, "BLUFF-WM: no scalable font found for overlay text; set BLUFF_FONT\n");
 	g_server->display = wl_display_create();
 	if (!g_server->display) { free(g_server); g_server = NULL; return 2; }
+	struct wl_event_loop *event_loop = wl_display_get_event_loop(g_server->display);
+	if (!wl_event_loop_add_signal(event_loop, SIGINT, terminate_on_signal, g_server) ||
+			!wl_event_loop_add_signal(event_loop, SIGTERM, terminate_on_signal, g_server) ||
+			!wl_event_loop_add_signal(event_loop, SIGCHLD, reap_children_on_signal, g_server)) {
+		fprintf(stderr, "BLUFF-WM: failed to register shutdown signal handlers\n");
+		wl_display_destroy(g_server->display);
+		free(g_server);
+		g_server = NULL;
+		return 2;
+	}
+	const char *nested_session = getenv("BLUFF_NESTED_MODE");
+	if (nested_session && strcmp(nested_session, "1") == 0 &&
+			!start_private_dbus_session(g_server)) {
+		fprintf(stderr,
+			"BLUFF-WM: could not start a private D-Bus session; nested apps will not use host D-Bus activation\n");
+	}
 	g_server->active_workspace = 0;
 	const char *show_cheatsheet = getenv("BLUFF_SHOW_CHEATSHEET_ON_STARTUP");
 	g_server->cheatsheet_active =
@@ -1611,6 +2096,11 @@ int bluff_compositor_run(void) {
 	);
 	g_server->scene_layout = wlr_scene_attach_output_layout(g_server->scene, g_server->output_layout);
 	g_server->seat = wlr_seat_create(g_server->display, "seat0");
+	if (!wlr_data_device_manager_create(g_server->display) ||
+			!wlr_primary_selection_v1_device_manager_create(g_server->display)) {
+		fprintf(stderr, "BLUFF-WM: failed to initialize clipboard protocols\n");
+		return 5;
+	}
 	g_server->cursor = wlr_cursor_create();
 	wlr_cursor_attach_output_layout(g_server->cursor, g_server->output_layout);
 	g_server->cursor_manager = wlr_xcursor_manager_create(NULL, 24);
@@ -1624,8 +2114,8 @@ int bluff_compositor_run(void) {
 	}
 	g_server->new_output.notify = handle_new_output;
 	wl_signal_add(&g_server->backend->events.new_output, &g_server->new_output);
-	g_server->new_xdg_surface.notify = handle_new_xdg_surface;
-	wl_signal_add(&g_server->xdg_shell->events.new_surface, &g_server->new_xdg_surface);
+	g_server->new_xdg_surface.notify = handle_new_xdg_toplevel;
+	wl_signal_add(&g_server->xdg_shell->events.new_toplevel, &g_server->new_xdg_surface);
 	g_server->new_layer_surface.notify = handle_new_layer_surface;
 	wl_signal_add(&g_server->layer_shell->events.new_surface,
 		&g_server->new_layer_surface);
@@ -1646,22 +2136,31 @@ int bluff_compositor_run(void) {
 
 #if BLUFF_FEATURE_XWAYLAND
 	const char *nested_mode = getenv("BLUFF_NESTED_MODE");
-	if ((!nested_mode || strcmp(nested_mode, "1") != 0) &&
-			access("/usr/bin/Xwayland", X_OK) == 0) {
+	if (!nested_mode || strcmp(nested_mode, "1") != 0) {
 		g_server->xwayland = wlr_xwayland_create(g_server->display,
-			g_server->compositor, true);
+			g_server->compositor, false);
 		if (g_server->xwayland) {
 			wlr_xwayland_set_seat(g_server->xwayland, g_server->seat);
+			g_server->xwayland_ready.notify = xwayland_ready_notify;
+			wl_signal_add(&g_server->xwayland->events.ready,
+				&g_server->xwayland_ready);
 			g_server->new_xwayland_surface.notify = xwayland_new_surface;
 			wl_signal_add(&g_server->xwayland->events.new_surface,
 				&g_server->new_xwayland_surface);
+		} else {
+			fprintf(stderr, "BLUFF-WM: XWayland unavailable; X11 applications cannot launch\n");
 		}
 	}
 #endif
 
 	const char *socket = wl_display_add_socket_auto(g_server->display);
 	if (!socket) return 5;
-	setenv("WAYLAND_DISPLAY", socket, 1);
+	if (snprintf(g_server->wayland_socket, sizeof(g_server->wayland_socket),
+			"%s", socket) >= (int)sizeof(g_server->wayland_socket) ||
+			setenv("WAYLAND_DISPLAY", g_server->wayland_socket, 1) != 0) {
+		fprintf(stderr, "BLUFF-WM: failed to publish Wayland socket: %s\n", strerror(errno));
+		return 5;
+	}
 	fprintf(stderr, "BLUFF-WM: WAYLAND_DISPLAY=%s\n", socket);
 	if (!wlr_backend_start(g_server->backend)) return 6;
 	const char *autostart_count = getenv("BLUFF_AUTOSTART_COUNT");
@@ -1676,17 +2175,35 @@ int bluff_compositor_run(void) {
 				char name[64];
 				snprintf(name, sizeof(name), "BLUFF_AUTOSTART_%lu", i);
 				const char *command = getenv(name);
-				if (command && command[0]) spawn_command(command);
+				if (command && command[0]) spawn_command("autostart", command);
 			}
 		}
 	}
 	wl_display_run(g_server->display);
+	terminate_child_process_groups(g_server);
 	wl_display_destroy_clients(g_server->display);
+	wl_list_remove(&g_server->new_xdg_surface.link);
+	wl_list_remove(&g_server->new_layer_surface.link);
+	wl_list_remove(&g_server->request_cursor.link);
+	wl_list_remove(&g_server->cursor_motion.link);
+	wl_list_remove(&g_server->cursor_motion_absolute.link);
+	wl_list_remove(&g_server->cursor_button.link);
+	wl_list_remove(&g_server->cursor_axis.link);
+	wl_list_remove(&g_server->cursor_frame.link);
+#if BLUFF_FEATURE_XWAYLAND
+	if (g_server->xwayland) {
+		wl_list_remove(&g_server->new_xwayland_surface.link);
+		wl_list_remove(&g_server->xwayland_ready.link);
+		wlr_xwayland_destroy(g_server->xwayland);
+	}
+#endif
+	wl_list_remove(&g_server->new_output.link);
+	wl_list_remove(&g_server->new_input.link);
+	wlr_backend_destroy(g_server->backend);
+	wlr_seat_destroy(g_server->seat);
+	g_server->seat = NULL;
 	wl_display_destroy(g_server->display);
 	ui_font_cleanup();
-#if BLUFF_FEATURE_XWAYLAND
-	if (g_server->xwayland) wlr_xwayland_destroy(g_server->xwayland);
-#endif
 	wlr_cursor_destroy(g_server->cursor);
 	wlr_xcursor_manager_destroy(g_server->cursor_manager);
 	free(g_server);

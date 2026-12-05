@@ -1,0 +1,377 @@
+{
+	"version": "2.0.0",
+	"tasks": [
+		{
+			"label": "Build current sources quietly",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				"-c",
+				"zig build -Dwlroots-pkg=wlroots-0.20 > /tmp/bluff-build-current.log 2>&1; result=$?; printf '%s\\n' \"$result\" > /tmp/bluff-build-current.exit; exit \"$result\""
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Build launch fixes",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				"-c",
+				"zig build -Dwlroots-pkg=wlroots-0.20 > /tmp/bluff-build-latest.log 2>&1; result=$?; printf '%s\\n' \"$result\" > /tmp/bluff-build-latest.exit; exit \"$result\""
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Nested app smoke test",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				"-c",
+				"timeout --signal=TERM 5s env XDG_CONFIG_HOME=/tmp/bluff-current-smoke BLUFF_DEBUG=1 ./zig-out/bin/bluff-wm > /tmp/bluff-app-smoke.log 2>&1; result=$?; printf '%s\\n' \"$result\" > /tmp/bluff-app-smoke.exit"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "test"
+		},
+		{
+			"label": "Build D-Bus and child fixes",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				"-c",
+				"zig build -Dwlroots-pkg=wlroots-0.20 > /tmp/bluff-build-latest.log 2>&1; result=$?; printf '%s\\n' \"$result\" > /tmp/bluff-build-latest.exit; exit \"$result\""
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Rebuild and test launch fixes",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				"-c",
+				"zig build -Dwlroots-pkg=wlroots-0.20 > /tmp/bluff-build-latest.log 2>&1 || { printf 'build failed\\n' > /tmp/bluff-build-latest.exit; exit 1; }; printf 'build passed\\n' > /tmp/bluff-build-latest.exit; zig build test > /tmp/bluff-tests-latest.log 2>&1 || { printf 'tests failed\\n' >> /tmp/bluff-build-latest.exit; exit 1; }; printf 'tests passed\\n' >> /tmp/bluff-build-latest.exit; sh -n install.sh && bash -n PKGBUILD && git diff --check"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Build current compositor",
+			"type": "shell",
+			"command": "zig",
+			"args": [
+				"build",
+				"-Dwlroots-pkg=wlroots-0.20"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Build current compositor",
+			"type": "shell",
+			"command": "zig",
+			"args": [
+				"build",
+				"-Dwlroots-pkg=wlroots-0.20"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Run current unit tests",
+			"type": "shell",
+			"command": "zig",
+			"args": [
+				"build",
+				"test"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "test"
+		},
+		{
+			"label": "Smoke test nested app launches",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				"-c",
+				"timeout --signal=TERM 5s env XDG_CONFIG_HOME=/tmp/bluff-current-smoke BLUFF_DEBUG=1 ./zig-out/bin/bluff-wm > /tmp/bluff-app-smoke-latest.log 2>&1"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "test"
+		},
+		{
+			"label": "Rebuild xdg diagnostics",
+			"type": "shell",
+			"command": "zig",
+			"args": [
+				"build",
+				"-Dwlroots-pkg=wlroots-0.20"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Re-run nested app smoke",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				"-c",
+				"timeout --signal=TERM 4s env XDG_CONFIG_HOME=/tmp/bluff-current-smoke BLUFF_DEBUG=1 ./zig-out/bin/bluff-wm > /tmp/bluff-app-smoke-xdg.log 2>&1"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "test"
+		},
+		{
+			"label": "Build toplevel event fix",
+			"type": "shell",
+			"command": "zig",
+			"args": [
+				"build",
+				"-Dwlroots-pkg=wlroots-0.20"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Verify nested apps map",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				"-c",
+				"timeout --signal=TERM 5s env XDG_CONFIG_HOME=/tmp/bluff-current-smoke BLUFF_DEBUG=1 ./zig-out/bin/bluff-wm > /tmp/bluff-app-smoke-final.log 2>&1"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "test"
+		},
+		{
+			"label": "Compile deferred xdg configure",
+			"type": "shell",
+			"command": "zig",
+			"args": [
+				"build",
+				"-Dwlroots-pkg=wlroots-0.20"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Verify mapped application windows",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				"-c",
+				"timeout --signal=TERM 5s env XDG_CONFIG_HOME=/tmp/bluff-current-smoke BLUFF_DEBUG=1 ./zig-out/bin/bluff-wm > /tmp/bluff-app-smoke-mapped.log 2>&1"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "test"
+		},
+		{
+			"label": "Build GTK Wayland selection",
+			"type": "shell",
+			"command": "zig",
+			"args": [
+				"build",
+				"-Dwlroots-pkg=wlroots-0.20"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Test terminal and Emacs windows",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				"-c",
+				"timeout --signal=TERM 3s env XDG_CONFIG_HOME=/tmp/bluff-current-smoke BLUFF_DEBUG=1 ./zig-out/bin/bluff-wm > /tmp/bluff-emacs-smoke.log 2>&1"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "test"
+		},
+		{
+			"label": "Build and smoke Emacs GUI",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				"-c",
+				"zig build -Dwlroots-pkg=wlroots-0.20 > /tmp/bluff-build-latest.log 2>&1 && timeout --signal=TERM 4s env XDG_CONFIG_HOME=/tmp/bluff-current-smoke BLUFF_DEBUG=1 ./zig-out/bin/bluff-wm > /tmp/bluff-emacs-frame.log 2>&1"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "test"
+		},
+		{
+			"label": "Build listener lifecycle fix",
+			"type": "shell",
+			"command": "zig",
+			"args": [
+				"build",
+				"-Dwlroots-pkg=wlroots-0.20"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Test Zen nested launch",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				"-c",
+				"timeout --signal=TERM 5s env XDG_CONFIG_HOME=/tmp/bluff-zen-smoke BLUFF_DEBUG=1 ./zig-out/bin/bluff-wm > /tmp/bluff-zen-smoke.log 2>&1"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "test"
+		},
+		{
+			"label": "Build input cleanup fixes",
+			"type": "shell",
+			"command": "zig",
+			"args": [
+				"build",
+				"-Dwlroots-pkg=wlroots-0.20"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Verify Emacs GUI launch",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				"-c",
+				"timeout --signal=TERM 4s env XDG_CONFIG_HOME=/tmp/bluff-emacs-smoke BLUFF_DEBUG=1 ./zig-out/bin/bluff-wm > /tmp/bluff-emacs-smoke-latest.log 2>&1"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "test"
+		},
+		{
+			"label": "Build output cleanup fix",
+			"type": "shell",
+			"command": "zig",
+			"args": [
+				"build",
+				"-Dwlroots-pkg=wlroots-0.20"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Test Emacs no-keybinds",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				"-c",
+				"timeout --signal=TERM 4s env XDG_CONFIG_HOME=/tmp/bluff-emacs-smoke BLUFF_DEBUG=1 ./zig-out/bin/bluff-wm > /tmp/bluff-emacs-final.log 2>&1"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "test"
+		},
+		{
+			"label": "Build listener detachment",
+			"type": "shell",
+			"command": "zig",
+			"args": [
+				"build",
+				"-Dwlroots-pkg=wlroots-0.20"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Retest Emacs GUI launch",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				"-c",
+				"timeout --signal=TERM 4s env XDG_CONFIG_HOME=/tmp/bluff-emacs-smoke BLUFF_DEBUG=1 ./zig-out/bin/bluff-wm > /tmp/bluff-emacs-final.log 2>&1"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "test"
+		},
+		{
+			"label": "Build seat cleanup fix",
+			"type": "shell",
+			"command": "zig",
+			"args": [
+				"build",
+				"-Dwlroots-pkg=wlroots-0.20"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Retest Zen nested session",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				"-c",
+				"timeout --signal=TERM 5s env XDG_CONFIG_HOME=/tmp/bluff-zen-isolated BLUFF_DEBUG=1 ./zig-out/bin/bluff-wm > /tmp/bluff-zen-latest.log 2>&1"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "test"
+		},
+		{
+			"label": "Test Zen without new instance",
+			"type": "shell",
+			"command": "sh",
+			"args": [
+				"-c",
+				"timeout --signal=TERM 5s env XDG_CONFIG_HOME=/tmp/bluff-zen-no-new BLUFF_DEBUG=1 ./zig-out/bin/bluff-wm > /tmp/bluff-zen-no-new.log 2>&1"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "test"
+		},
+		{
+			"label": "Final build wlroots 0.20",
+			"type": "shell",
+			"command": "zig",
+			"args": [
+				"build",
+				"-Dwlroots-pkg=wlroots-0.20"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "build"
+		},
+		{
+			"label": "Final unit tests",
+			"type": "shell",
+			"command": "zig",
+			"args": [
+				"build",
+				"test"
+			],
+			"isBackground": false,
+			"problemMatcher": [],
+			"group": "test"
+		}
+	]
+}

@@ -25,6 +25,14 @@
               pkgs.freetype
               pkgs.fontconfig
               pkgs.dejavu_fonts
+              pkgs.xkeyboard_config
+              pkgs.xwayland
+              pkgs.rofi
+              pkgs.dbus
+              pkgs.firefox
+              pkgs.mousepad
+              pkgs.thunar
+              pkgs.alacritty
             ];
             dontConfigure = true;
             buildPhase = "zig build -Doptimize=ReleaseSafe";
@@ -49,6 +57,14 @@
               pkgs.freetype
               pkgs.fontconfig
               pkgs.dejavu_fonts
+              pkgs.xkeyboard_config
+              pkgs.xwayland
+              pkgs.rofi
+              pkgs.dbus
+              pkgs.firefox
+              pkgs.mousepad
+              pkgs.thunar
+              pkgs.alacritty
             ];
           };
         });

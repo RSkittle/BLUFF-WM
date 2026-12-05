@@ -56,9 +56,9 @@ pub const Config = struct {
 
 pub const DefaultApps = struct {
     file_manager: []const u8 = "thunar",
-    browser: []const u8 = "zen-browser",
+    browser: []const u8 = "firefox",
     terminal: []const u8 = "alacritty",
-    editor: []const u8 = "emacs",
+    editor: []const u8 = "mousepad",
     launcher: []const u8 = "rofi -show drun",
 };
 
@@ -278,9 +278,9 @@ test "defaults match README" {
     const apps = DefaultApps{};
     const config = Config{};
     try std.testing.expectEqualStrings("thunar", apps.file_manager);
-    try std.testing.expectEqualStrings("zen-browser", apps.browser);
+    try std.testing.expectEqualStrings("firefox", apps.browser);
     try std.testing.expectEqualStrings("alacritty", apps.terminal);
-    try std.testing.expectEqualStrings("emacs", apps.editor);
+    try std.testing.expectEqualStrings("mousepad", apps.editor);
     try std.testing.expectEqualStrings("rofi -show drun", apps.launcher);
     try std.testing.expectEqualStrings("Super", config.mod_key);
     try std.testing.expect(config.show_cheatsheet_on_startup);

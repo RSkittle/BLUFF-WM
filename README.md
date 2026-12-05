@@ -24,9 +24,9 @@ The portal selection is modular and modifyable in ```~/.config/bluff/portal.zon`
 
 ### Default applications:
 - File Manager: Thunar
-- Browser: Zen-Browser
+- Browser: Firefox (Zen-Browser remains optional; nested Wayland startup is unstable)
 - Terminal: Alacritty
-- Editor: Emacs
+- Editor: Mousepad (Emacs is available as an optional terminal/X11 editor)
 
 Configured in `${XDG_CONFIG_HOME:-~/.config}/bluff/apc.zon`.
 
@@ -46,9 +46,10 @@ Started by UnknownSkittle, simply because Niri was a good concept, but it was mi
 BLUFF-WM supports Zig 0.14 through 0.17. The default source build and Nix flake use wlroots 0.17; Arch packages use wlroots 0.20.
 
 ```sh
-zig build
-sudo apt-get install libwlroots-dev libwayland-dev libxkbcommon-dev libfreetype6-dev libfontconfig1-dev fonts-dejavu-core wayland-protocols
+./install.sh
 ```
+
+Run the installer from a checkout to install the native build/runtime dependencies and build that checkout, including local changes. On Arch Linux, the installer uses `yay` or `paru` (or builds the AUR package directly) to provide `wlroots0.20` when needed. Alternatively, `makepkg -si` from the checkout builds local sources and installs the declared rofi/XWayland dependencies, provided `wlroots0.20` is already installed.
 
 Run:
 
@@ -71,7 +72,7 @@ WLR_BACKENDS=wayland bluff-wm
 WLR_BACKENDS=x11 zig-out/bin/bluff-wm
 ```
 
-This opens BLUFF-WM as a window in the current compositor, so you can test it without replacing your desktop session or taking over a TTY. Nested backends automatically use Alt as `MOD` and disable XWayland to avoid colliding with the host display. Press Escape to dismiss the startup cheatsheet; other shortcuts remain active while it is open. Set `BLUFF_TEST_MODE=0` to keep the configured modifier in a nested run. If starting a nested build with `zig build run`, build first with `zig build`, then run the installed binary as above.
+This opens BLUFF-WM as a window in the current compositor, so you can test it without replacing your desktop session or taking over a TTY. Nested backends automatically use Alt as `MOD`, leave XWayland disabled to avoid host X socket conflicts, and route launched apps to the nested Wayland display. Rofi must have its Wayland backend enabled for nested use. Press Escape to dismiss the startup cheatsheet; other shortcuts remain active while it is open. Set `BLUFF_TEST_MODE=0` to keep the configured modifier in a nested run. If starting a nested build with `zig build run`, build first with `zig build`, then run the installed binary as above.
 
 On a direct TTY session, use `Ctrl+Alt+F2` through `Ctrl+Alt+F6` to switch virtual terminals. This requires starting BLUFF-WM as a logind/libseat-managed session; a nested compositor intentionally cannot switch the host TTY.
 
@@ -104,10 +105,11 @@ The default keybindings are:
 
 - `MOD+O`: open the window overview; use the arrow keys or Tab to select, Enter to focus, and Escape or `MOD+O` to exit
 - `MOD+F1`: show the in-WM keybind cheatsheet; Escape closes it
+- `MOD+Space`: open the application launcher (`rofi -show drun` by default)
 - `MOD+E`: Thunar
 - `MOD+F`: Thunar (alternate)
 - `MOD+T` or `MOD+Enter`: Alacritty
-- `MOD+B`: Zen Browser
+- `MOD+B`: Firefox in nested sessions; configured browser in direct sessions
 - `MOD+Space`: `rofi -show drun`
 - `MOD+Shift+E`: Emacs
 - `MOD+Left` / `MOD+Right`: focus adjacent window
